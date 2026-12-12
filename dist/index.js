@@ -20443,7 +20443,9 @@ function parseQueryString(querystring) {
   querystring = querystring.replace(/^\?/, "");
   if (querystring) {
     for (const pair of querystring.split("&")) {
-      let [key, value = null] = pair.split("=");
+      const separatorIndex = pair.indexOf("=");
+      let key = separatorIndex < 0 ? pair : pair.slice(0, separatorIndex);
+      let value = separatorIndex < 0 ? null : pair.slice(separatorIndex + 1);
       key = decodeURIComponent(key);
       if (value) {
         value = decodeURIComponent(value);
@@ -20998,7 +21000,7 @@ var init_lazy_json = __esm({
 // node_modules/@smithy/core/dist-es/submodules/serde/quote-header.js
 function quoteHeader(part) {
   if (part.includes(",") || part.includes('"')) {
-    part = `"${part.replace(/"/g, '\\"')}"`;
+    part = `"${part.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   }
   return part;
 }
@@ -21014,7 +21016,7 @@ function range(v, min, max) {
     throw new Error(`Value ${_v} out of range [${min}, ${max}]`);
   }
 }
-var ddd, mmm, time, date, year, RFC3339_WITH_OFFSET2, IMF_FIXDATE2, RFC_850_DATE2, ASC_TIME2, months, _parseEpochTimestamp, _parseRfc3339DateTimeWithOffset, _parseRfc7231DateTime;
+var ddd, mmm, time, date, year, RFC3339_WITH_OFFSET2, IMF_FIXDATE_NATIVE, IMF_FIXDATE2, RFC_850_DATE2, ASC_TIME2, months, _parseEpochTimestamp, _parseRfc3339DateTimeWithOffset, _parseRfc7231DateTime;
 var init_schema_date_utils = __esm({
   "node_modules/@smithy/core/dist-es/submodules/serde/schema-serde-lib/schema-date-utils.js"() {
     ddd = `(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:[ne|u?r]?s?day)?`;
@@ -21023,6 +21025,7 @@ var init_schema_date_utils = __esm({
     date = `(\\d?\\d)`;
     year = `(\\d{4})`;
     RFC3339_WITH_OFFSET2 = new RegExp(/^(\d{4})-(\d\d)-(\d\d)[tT](\d\d):(\d\d):(\d\d)(\.(\d+))?(([-+]\d\d:\d\d)|[zZ])$/);
+    IMF_FIXDATE_NATIVE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (?:0[1-9]|[12]\d|3[01]) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [1-9]\d{3} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d GMT$/;
     IMF_FIXDATE2 = new RegExp(`^${ddd}, ${date} ${mmm} ${year} ${time} GMT$`);
     RFC_850_DATE2 = new RegExp(`^${ddd}, ${date}-${mmm}-(\\d\\d) ${time} GMT$`);
     ASC_TIME2 = new RegExp(`^${ddd} ${mmm} ( [1-9]|\\d\\d) ${time} ${year}$`);
@@ -21079,6 +21082,9 @@ var init_schema_date_utils = __esm({
       }
       if (typeof value !== "string") {
         throw new TypeError("RFC7231 timestamps must be strings.");
+      }
+      if (IMF_FIXDATE_NATIVE.test(value)) {
+        return new Date(value);
       }
       let day;
       let month;
@@ -21151,13 +21157,13 @@ var init_split_header = __esm({
       const z = value.length;
       const values = [];
       let withinQuotes = false;
-      let prevChar = void 0;
+      let escaped = false;
       let anchor = 0;
       for (let i5 = 0; i5 < z; ++i5) {
         const char = value[i5];
         switch (char) {
           case `"`:
-            if (prevChar !== "\\") {
+            if (!escaped) {
               withinQuotes = !withinQuotes;
             }
             break;
@@ -21169,7 +21175,7 @@ var init_split_header = __esm({
             break;
           default:
         }
-        prevChar = char;
+        escaped = char === "\\" && !escaped;
       }
       values.push(value.slice(anchor));
       return values.map((v) => {
@@ -21180,6 +21186,7 @@ var init_split_header = __esm({
         }
         if (v[0] === `"` && v[z2 - 1] === `"`) {
           v = v.slice(1, z2 - 1);
+          return v.replace(/\\(["\\])/g, "$1");
         }
         return v.replace(/\\"/g, '"');
       });
@@ -26518,35 +26525,54 @@ var init_createBufferedReadable = __esm({
 });
 
 // node_modules/@smithy/core/dist-es/submodules/serde/util-stream/getAwsChunkedEncodingStream.browser.js
-var getAwsChunkedEncodingStream;
+var toBytes, getAwsChunkedEncodingStream;
 var init_getAwsChunkedEncodingStream_browser = __esm({
   "node_modules/@smithy/core/dist-es/submodules/serde/util-stream/getAwsChunkedEncodingStream.browser.js"() {
+    toBytes = (chunk, encoder2) => {
+      if (chunk instanceof Uint8Array) {
+        return chunk;
+      }
+      if (typeof chunk === "string") {
+        return encoder2.encode(chunk);
+      }
+      throw new TypeError(`aws-chunked encoding: unsupported stream chunk type ${chunk?.constructor?.name ?? typeof chunk}`);
+    };
     getAwsChunkedEncodingStream = (readableStream, options) => {
       const { base64Encoder, bodyLengthChecker, checksumAlgorithmFn, checksumLocationName, streamHasher } = options;
       const checksumRequired = base64Encoder !== void 0 && bodyLengthChecker !== void 0 && checksumAlgorithmFn !== void 0 && checksumLocationName !== void 0 && streamHasher !== void 0;
-      const digest2 = checksumRequired ? streamHasher(checksumAlgorithmFn, readableStream) : void 0;
-      Promise.resolve(digest2).catch(() => {
-      });
+      const hash = checksumRequired ? new checksumAlgorithmFn() : void 0;
+      const encoder2 = new TextEncoder();
       const reader = readableStream.getReader();
       return new ReadableStream({
         async pull(controller) {
-          const { value, done } = await reader.read();
-          if (done) {
-            controller.enqueue(`0\r
-`);
-            if (checksumRequired) {
-              const checksum = base64Encoder(await digest2);
-              controller.enqueue(`${checksumLocationName}:${checksum}\r
-`);
-              controller.enqueue(`\r
-`);
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+              controller.enqueue(encoder2.encode(`0\r
+`));
+              if (checksumRequired) {
+                const checksum = base64Encoder(await hash.digest());
+                controller.enqueue(encoder2.encode(`${checksumLocationName}:${checksum}\r
+\r
+`));
+              }
+              controller.close();
+              return;
             }
-            controller.close();
-          } else {
-            controller.enqueue(`${(bodyLengthChecker(value) || 0).toString(16)}\r
-${value}\r
-`);
+            const bytes = toBytes(value, encoder2);
+            if (bytes.byteLength === 0) {
+              continue;
+            }
+            hash?.update(bytes);
+            controller.enqueue(encoder2.encode(`${bytes.byteLength.toString(16)}\r
+`));
+            controller.enqueue(bytes);
+            controller.enqueue(encoder2.encode("\r\n"));
+            return;
           }
+        },
+        async cancel(reason) {
+          await reader.cancel(reason);
         }
       });
     };
@@ -27092,12 +27118,208 @@ var init_collect_stream_body = __esm({
 
 // node_modules/@smithy/core/dist-es/submodules/protocols/extended-encode-uri-component.js
 function extendedEncodeURIComponent(str) {
+  if (/^[\w.~-]+$/.test(str)) {
+    return str;
+  }
   return encodeURIComponent(str).replace(/[!'()*]/g, function(c5) {
     return "%" + c5.charCodeAt(0).toString(16).toUpperCase();
   });
 }
 var init_extended_encode_uri_component = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/extended-encode-uri-component.js"() {
+  }
+});
+
+// node_modules/@smithy/core/dist-es/submodules/protocols/HttpBindingNormalizedSchema.js
+var HTTP_BINDINGS, HttpBindingNormalizedSchema, buildHttpBindings, buildPathSegments, buildHttpOperationBindings, EMPTY_BINDINGS, getHttpOperationBindings, createBodySchema;
+var init_HttpBindingNormalizedSchema = __esm({
+  "node_modules/@smithy/core/dist-es/submodules/protocols/HttpBindingNormalizedSchema.js"() {
+    init_schema();
+    init_serde();
+    HTTP_BINDINGS = /* @__PURE__ */ Symbol.for("@smithy/schema-x");
+    HttpBindingNormalizedSchema = class _HttpBindingNormalizedSchema extends NormalizedSchema {
+      static identity = /* @__PURE__ */ Symbol.for("@smithy/HttpBindingNormalizedSchema");
+      identity = _HttpBindingNormalizedSchema.identity;
+      bindings;
+      constructor(schema) {
+        super(schema);
+      }
+      static of(schema) {
+        const ns = NormalizedSchema.of(schema);
+        if (ns.identity === _HttpBindingNormalizedSchema.identity) {
+          return ns;
+        }
+        const schemaCache = ns.isMemberSchema() ? ns : ns.getSchema();
+        const cache5 = typeof schemaCache === "object" && schemaCache !== null ? schemaCache : ns;
+        return cache5[HTTP_BINDINGS] ??= new _HttpBindingNormalizedSchema(ns);
+      }
+      getHttpBindingLocation(traits) {
+        if (traits.httpPayload) {
+          return 36;
+        }
+        if (traits.httpLabel) {
+          return 33;
+        }
+        if (traits.httpHeader) {
+          return 38;
+        }
+        if (typeof traits.httpPrefixHeaders === "string") {
+          return 39;
+        }
+        if (traits.httpQuery) {
+          return 34;
+        }
+        if (traits.httpQueryParams) {
+          return 35;
+        }
+        if (traits.httpResponseCode) {
+          return 37;
+        }
+        return 32;
+      }
+      getHttpBindingValue(location, traits, nested = false) {
+        const raw = this.getSchema();
+        const type = typeof raw === "number" ? raw & 255 : this.isListSchema() ? 64 : 255;
+        const slot = location & 7;
+        const media = traits.mediaType ? traits.mediaType === "application/json" || traits.mediaType.endsWith("+json") ? 2 : 1 : 0;
+        const stream4 = traits.streaming || type === 42 ? this.isStructSchema() ? 2 : 1 : 0;
+        const timestamp = type >= 4 && type <= 7 ? slot >= 6 ? 2 : slot > 0 && slot < 4 ? 1 : 0 : 0;
+        let flags = type | media << 8 | (traits.idempotencyToken ? 1 : 0) << 10 | stream4 << 11 | (traits.sparse ? 1 : 0) << 13 | timestamp << 14 | (traits.hostLabel ? 1 : 0) << 17 | (location === 36 && typeof raw !== "object" ? 1 : 0) << 18;
+        const category = type & 192;
+        const collectionValue = slot & 2 && (category === 64 || !nested && slot & 1) ? this.getHttpBindingCollectionValue(location, traits) : void 0;
+        const valueType = (collectionValue?.[1] ?? 0) & 255;
+        flags |= (slot >= 6 && (valueType === 4 || valueType === 6) ? 1 : 0) << 16;
+        return [this, flags, collectionValue];
+      }
+      getHttpBindingCollectionValue(location, traits = this.getMergedTraits()) {
+        const valueSchema = _HttpBindingNormalizedSchema.of(this.getValueSchema());
+        return valueSchema.getHttpBindingValue(location, { ...valueSchema.getMergedTraits(), ...traits }, true);
+      }
+      getHttpBindings() {
+        const source = this.getSchema();
+        return typeof source !== "object" || source === null ? EMPTY_BINDINGS : this.bindings ??= buildHttpBindings(this);
+      }
+    };
+    buildHttpBindings = (schema) => {
+      const bodyMemberNames = [];
+      const bodyMemberSchemas = [];
+      const requestBodyMemberNames = [];
+      const requestBodyMemberSchemas = [];
+      const memberBindings = [];
+      const byName = {};
+      const headers = {};
+      const prefixHeaders = [];
+      const responseBindings = { headers, prefixHeaders };
+      const bindings = {
+        request: { memberBindings, byName },
+        response: {
+          bodyMemberNames,
+          bindings: responseBindings
+        }
+      };
+      const { request: request2, response } = bindings;
+      for (const [name, member2] of schema.structIterator()) {
+        const bindingSchema = HttpBindingNormalizedSchema.of(member2);
+        const traits = bindingSchema.getMergedTraits();
+        const location = bindingSchema.getHttpBindingLocation(traits);
+        const wireName = traits.httpHeader?.toLowerCase() ?? traits.httpPrefixHeaders?.toLowerCase() ?? traits.httpQuery;
+        const value = bindingSchema.getHttpBindingValue(location, traits);
+        const binding = [name, value, location, wireName];
+        if (name === "__proto__") {
+          writeKey(byName);
+        }
+        byName[name] = binding;
+        if (value[1] >> 10 & 1) {
+          request2.hasIdempotency = true;
+        }
+        memberBindings.push(binding);
+        const slot = location & 7;
+        if (slot === 0) {
+          requestBodyMemberNames.push(name);
+          requestBodyMemberSchemas.push(member2);
+        }
+        if ((slot & 4) === 0) {
+          bodyMemberNames.push(name);
+          bodyMemberSchemas.push(member2);
+        } else if ((slot & 6) === 4) {
+          if (slot & 1) {
+            responseBindings.statusCode = binding;
+          } else {
+            responseBindings.payload = binding;
+            const type = value[1] & 255;
+            request2.contentTypeInstruction = traits.mediaType ?? (type === 0 ? "text/plain" : type === 21 || type === 42 ? "application/octet-stream" : null);
+          }
+        } else if (slot & 1) {
+          request2.hasPrefixHeaders = true;
+          prefixHeaders.push(binding);
+        } else {
+          if (wireName === "__proto__") {
+            writeKey(headers);
+          }
+          headers[wireName] = binding;
+        }
+      }
+      if (request2.contentTypeInstruction === void 0 && requestBodyMemberNames.length) {
+        request2.contentTypeInstruction = null;
+      }
+      request2.syntheticBodySchema = createBodySchema(schema, requestBodyMemberNames, requestBodyMemberSchemas);
+      response.syntheticBodySchema = createBodySchema(schema, bodyMemberNames, bodyMemberSchemas);
+      return bindings;
+    };
+    buildPathSegments = (path) => {
+      const segments = [];
+      let offset = 0;
+      for (const match of path.matchAll(/\{([^{}+]+)(\+)?\}/g)) {
+        if (match.index > offset) {
+          segments.push([path.slice(offset, match.index), 0]);
+        }
+        segments.push([match[1], match[2] ? 2 : 1]);
+        offset = match.index + match[0].length;
+      }
+      if (segments.length && offset < path.length) {
+        segments.push([path.slice(offset), 0]);
+      }
+      return segments.length ? segments : void 0;
+    };
+    buildHttpOperationBindings = (schema) => {
+      const { http: http4, endpoint: endpoint2 } = translateTraits(schema.traits ?? {});
+      const [path, search] = http4?.[1].split("?") ?? [];
+      return [
+        http4?.[0],
+        path,
+        search ? [...new URLSearchParams(search)] : [],
+        path ? buildPathSegments(path) : void 0,
+        endpoint2?.[0]
+      ];
+    };
+    EMPTY_BINDINGS = {
+      request: { memberBindings: [], byName: {} },
+      response: {
+        bodyMemberNames: [],
+        bindings: { headers: {}, prefixHeaders: [] }
+      }
+    };
+    getHttpOperationBindings = (schema) => schema[HTTP_BINDINGS] ??= buildHttpOperationBindings(schema);
+    createBodySchema = (schema, memberNames, memberSchemas) => {
+      if (!memberNames.length) {
+        return void 0;
+      }
+      const source = schema.getSchema();
+      const body = [
+        3,
+        source[1],
+        source[2],
+        schema.getMergedTraits(),
+        memberNames,
+        memberSchemas
+      ];
+      const required = source[6];
+      const bodyRequired = required && memberNames.reduce((count, name) => count + (source[4].indexOf(name) < required ? 1 : 0), 0);
+      if (bodyRequired) {
+        body[6] = bodyRequired;
+      }
+      return body;
+    };
   }
 });
 
@@ -27373,9 +27595,11 @@ var init_Crc32Js = __esm({
       digestLength = 4;
       checksum = ONES;
       update(data) {
+        let checksum = this.checksum;
         for (let i5 = 0; i5 < data.length; ++i5) {
-          this.checksum = this.checksum >>> 8 ^ CRC32_TABLE[(this.checksum ^ data[i5]) & 255];
+          checksum = checksum >>> 8 ^ CRC32_TABLE[(checksum ^ data[i5]) & 255];
         }
+        this.checksum = checksum;
       }
       digestSync() {
         return (this.checksum ^ ONES) >>> 0;
@@ -27861,7 +28085,10 @@ var init_Int64 = __esm({
         }
       }
       static fromNumber(number) {
-        if (number > 9223372036854776e3 || number < -9223372036854776e3) {
+        if (!Number.isFinite(number)) {
+          throw new Error(`${number} must be finite to represent as an Int64`);
+        }
+        if (number >= 2 ** 63 || number < -(2 ** 63)) {
           throw new Error(`${number} is too large (or, if negative, too small) to represent as an Int64`);
         }
         const bytes = new Uint8Array(8);
@@ -28621,11 +28848,11 @@ var init_EventStreamSerde = __esm({
               break;
             }
           }
-          const { additionalHeaders, body, eventType, explicitPayloadContentType } = this.writeEventBody(unionMember, unionSchema, event);
+          const { additionalHeaders, body, eventType, explicitPayloadContentType, hasPayload } = this.writeEventBody(unionMember, unionSchema, event);
           const headers = {
             ":event-type": { type: "string", value: eventType },
             ":message-type": { type: "string", value: "event" },
-            ":content-type": { type: "string", value: explicitPayloadContentType ?? defaultContentType },
+            ...hasPayload ? { ":content-type": { type: "string", value: explicitPayloadContentType ?? defaultContentType } } : {},
             ...additionalHeaders
           };
           return {
@@ -28762,6 +28989,7 @@ var init_EventStreamSerde = __esm({
         let eventType = unionMember;
         let explicitPayloadMember = null;
         let explicitPayloadContentType;
+        let hasPayload = true;
         const isKnownSchema = (() => {
           const struct2 = unionSchema.getSchema();
           return struct2[4].includes(unionMember);
@@ -28803,7 +29031,16 @@ var init_EventStreamSerde = __esm({
                 }
               }
             }
-            if (explicitPayloadMember !== null) {
+            let hasPayloadMembers = false;
+            for (const [, memberSchema] of eventSchema.structIterator()) {
+              if (!memberSchema.getMergedTraits().eventHeader) {
+                hasPayloadMembers = true;
+                break;
+              }
+            }
+            if (!hasPayloadMembers) {
+              hasPayload = false;
+            } else if (explicitPayloadMember !== null) {
               const payloadSchema = eventSchema.getMemberSchema(explicitPayloadMember);
               if (payloadSchema.isBlobSchema()) {
                 explicitPayloadContentType = "application/octet-stream";
@@ -28820,13 +29057,14 @@ var init_EventStreamSerde = __esm({
             throw new Error("@smithy/core/event-streams - non-struct member not supported in event stream union.");
           }
         }
-        const messageSerialization = serializer.flush() ?? new Uint8Array();
+        const messageSerialization = hasPayload ? serializer.flush() ?? new Uint8Array() : new Uint8Array();
         const body = typeof messageSerialization === "string" ? (this.serdeContext?.utf8Decoder ?? fromUtf8)(messageSerialization) : messageSerialization;
         return {
           body,
           eventType,
           explicitPayloadContentType,
-          additionalHeaders
+          additionalHeaders,
+          hasPayload
         };
       }
     };
@@ -28880,8 +29118,8 @@ var init_HttpProtocol = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/HttpProtocol.js"() {
     init_transport();
     init_schema();
-    init_transport();
     init_SerdeContext();
+    init_HttpBindingNormalizedSchema();
     HttpProtocol = class extends SerdeContext {
       options;
       compositeErrorRegistry;
@@ -28950,30 +29188,28 @@ var init_HttpProtocol = __esm({
           return request2;
         }
       }
-      setHostPrefix(request2, operationSchema, input) {
+      setHostPrefix(request2, operationSchema, input, operation2 = getHttpOperationBindings(operationSchema)) {
         if (this.serdeContext?.disableHostPrefix) {
           return;
         }
-        const inputNs = NormalizedSchema.of(operationSchema.input);
-        const opTraits = translateTraits(operationSchema.traits ?? {});
-        if (opTraits.endpoint) {
-          let hostPrefix = opTraits.endpoint?.[0];
-          if (typeof hostPrefix === "string") {
-            for (const [name, member2] of inputNs.structIterator()) {
-              if (!member2.getMergedTraits().hostLabel) {
-                continue;
-              }
-              const replacement = input[name];
-              if (typeof replacement !== "string") {
-                throw new Error(`@smithy/core/schema - ${name} in input must be a string as hostLabel.`);
-              }
-              hostPrefix = hostPrefix.replace(`{${name}}`, replacement);
-            }
-            request2.hostname = hostPrefix + request2.hostname;
-            if (!isValidHostname(request2.hostname)) {
-              throw new Error(`[${request2.hostname}] is not a valid hostname.`);
-            }
+        const hostPrefix = operation2[4];
+        if (typeof hostPrefix !== "string") {
+          return;
+        }
+        let resolvedHostPrefix = hostPrefix;
+        for (const [name, [, flags]] of HttpBindingNormalizedSchema.of(operationSchema.input).getHttpBindings().request.memberBindings) {
+          if (!(flags >> 17 & 1)) {
+            continue;
           }
+          const replacement = input[name];
+          if (typeof replacement !== "string") {
+            throw new Error(`@smithy/core/schema - ${name} in input must be a string as hostLabel.`);
+          }
+          resolvedHostPrefix = resolvedHostPrefix.replace(`{${name}}`, replacement);
+        }
+        request2.hostname = resolvedHostPrefix + request2.hostname;
+        if (!isValidHostname(request2.hostname)) {
+          throw new Error(`[${request2.hostname}] is not a valid hostname.`);
         }
       }
       deserializeMetadata(output) {
@@ -29084,175 +29320,192 @@ var HttpBindingProtocol;
 var init_HttpBindingProtocol = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/HttpBindingProtocol.js"() {
     init_transport();
-    init_schema();
     init_serde();
-    init_transport();
+    init_HttpBindingNormalizedSchema();
     init_HttpProtocol();
     init_collect_stream_body();
     init_extended_encode_uri_component();
     HttpBindingProtocol = class extends HttpProtocol {
       async serializeRequest(operationSchema, _input, context3) {
         const input = _input && typeof _input === "object" ? _input : {};
-        const serializer = this.serializer;
         const query = {};
         const headers = {};
         const endpoint2 = await context3.endpoint();
-        const ns = NormalizedSchema.of(operationSchema?.input);
-        const payloadMemberNames = [];
-        const payloadMemberSchemas = [];
-        let hasNonHttpBindingMember = false;
-        let payload2;
-        const request2 = new HttpRequest({
-          protocol: "",
-          hostname: "",
-          port: void 0,
-          path: "",
-          fragment: void 0,
-          query,
-          headers,
-          body: void 0
-        });
+        const ns = HttpBindingNormalizedSchema.of(operationSchema?.input);
+        const bindings = ns.getHttpBindings().request;
+        const operation2 = getHttpOperationBindings(operationSchema);
+        const request2 = new HttpRequest({ query, headers });
         if (endpoint2) {
           this.updateServiceEndpoint(request2, endpoint2);
-          this.setHostPrefix(request2, operationSchema, input);
-          const opTraits = translateTraits(operationSchema.traits);
-          if (opTraits.http) {
-            request2.method = opTraits.http[0];
-            const [path, search] = opTraits.http[1].split("?");
-            if (request2.path == "/") {
-              request2.path = path;
-            } else {
-              request2.path += path;
-            }
-            const traitSearchParams = new URLSearchParams(search ?? "");
-            for (const [key, value] of traitSearchParams) {
+          this.setHostPrefix(request2, operationSchema, input, operation2);
+          const [method, path, staticQuery] = operation2;
+          if (method) {
+            request2.method = method;
+            request2.path = request2.path === "/" ? path : request2.path + path;
+            for (const [key, value] of staticQuery) {
               query[key] = value;
             }
           }
         }
-        for (const [memberName, memberNs] of ns.structIterator()) {
-          const memberTraits = memberNs.getMergedTraits() ?? {};
-          const inputMemberValue = input[memberName];
-          if (inputMemberValue == null && !memberNs.isIdempotencyToken()) {
-            if (memberTraits.httpLabel) {
-              if (request2.path.includes(`{${memberName}+}`) || request2.path.includes(`{${memberName}}`)) {
-                throw new Error(`No value provided for input HTTP label: ${memberName}.`);
-              }
-            }
+        request2.query = query;
+        const eventStream = this.serializeHttpBindings(input, request2, bindings, operation2);
+        if (eventStream) {
+          request2.body = await this.serializeEventStream({ eventStream, requestSchema: ns });
+        }
+        return request2;
+      }
+      serializeHttpBindings(input, request2, bindings, operation2) {
+        const serializer = this.serializer;
+        const directSerializer = typeof serializer.writeCodec === "function" ? serializer : void 0;
+        const query = request2.query;
+        const headers = request2.headers;
+        const bodySchema = bindings.syntheticBodySchema;
+        let hasBodyValue = false;
+        let payload2;
+        let eventStream;
+        let labels;
+        const names = Object.getOwnPropertyNames(input);
+        const prototype2 = Object.getPrototypeOf(input);
+        const sparse = (prototype2 === Object.prototype || prototype2 === null) && !bindings.hasIdempotency && !bindings.hasPrefixHeaders && names.length * 2 < bindings.memberBindings.length;
+        const length = sparse ? names.length : bindings.memberBindings.length;
+        for (let i5 = 0; i5 < length; ++i5) {
+          const binding = sparse ? hasOwn(bindings.byName, names[i5]) ? bindings.byName[names[i5]] : void 0 : bindings.memberBindings[i5];
+          if (!binding) {
             continue;
           }
-          if (memberTraits.httpPayload) {
-            const isStreaming = memberNs.isStreaming();
-            if (isStreaming) {
-              const isEventStream = memberNs.isStructSchema();
-              if (isEventStream) {
-                if (input[memberName]) {
-                  payload2 = await this.serializeEventStream({
-                    eventStream: input[memberName],
-                    requestSchema: ns
-                  });
-                }
+          const value = binding[1];
+          const memberName = binding[0];
+          const memberNs = value[0];
+          const flags = value[1];
+          const collectionValue = value[2];
+          const location = binding[2];
+          const wireName = binding[3];
+          const inputMemberValue = input[memberName];
+          if (inputMemberValue == null && !(flags >> 10 & 1)) {
+            continue;
+          }
+          if (location === 36) {
+            const stream4 = flags >> 11 & 3;
+            if (stream4) {
+              if (stream4 === 2) {
+                eventStream = inputMemberValue || void 0;
               } else {
                 payload2 = inputMemberValue;
               }
             } else {
-              serializer.write(memberNs, inputMemberValue);
+              if (directSerializer) {
+                directSerializer.writeCodec(memberNs, inputMemberValue);
+              } else {
+                serializer.write(memberNs, inputMemberValue);
+              }
               payload2 = serializer.flush();
             }
-          } else if (memberTraits.httpLabel) {
-            serializer.write(memberNs, inputMemberValue);
-            const replacement = serializer.flush();
-            if (request2.path.includes(`{${memberName}+}`)) {
-              request2.path = request2.path.replace(`{${memberName}+}`, replacement.split("/").map(extendedEncodeURIComponent).join("/"));
-            } else if (request2.path.includes(`{${memberName}}`)) {
-              request2.path = request2.path.replace(`{${memberName}}`, extendedEncodeURIComponent(replacement));
+          } else if (location === 33 || location === 38) {
+            const serialized = this.serializeHttpValue(value, inputMemberValue, location, directSerializer);
+            if (location === 33) {
+              (labels ??= /* @__PURE__ */ Object.create(null))[memberName] = serialized;
+            } else {
+              headers[wireName] = serialized;
             }
-          } else if (memberTraits.httpHeader) {
-            serializer.write(memberNs, inputMemberValue);
-            headers[memberTraits.httpHeader.toLowerCase()] = String(serializer.flush());
-          } else if (typeof memberTraits.httpPrefixHeaders === "string") {
+          } else if (location === 39) {
             for (const key in inputMemberValue) {
               if (!hasOwn(inputMemberValue, key)) {
                 continue;
               }
-              const val = inputMemberValue[key];
-              const amalgam = memberTraits.httpPrefixHeaders + key;
-              serializer.write([memberNs.getValueSchema(), { httpHeader: amalgam }], val);
-              headers[amalgam.toLowerCase()] = serializer.flush();
+              const amalgam = wireName + key;
+              headers[amalgam.toLowerCase()] = this.serializeHttpValue(collectionValue, inputMemberValue[key], 38, directSerializer, directSerializer ? collectionValue[0] : [collectionValue[0], { httpHeader: amalgam }]);
             }
-          } else if (memberTraits.httpQuery || memberTraits.httpQueryParams) {
-            this.serializeQuery(memberNs, inputMemberValue, query);
+          } else if ((location & 62) === 34) {
+            this.serializeQuery(value, inputMemberValue, wireName, query, directSerializer);
           } else {
-            hasNonHttpBindingMember = true;
-            payloadMemberNames.push(memberName);
-            payloadMemberSchemas.push(memberNs);
+            hasBodyValue = true;
           }
         }
-        if (hasNonHttpBindingMember && input) {
-          const [namespace, name] = (ns.getName(true) ?? "#Unknown").split("#");
-          const requiredMembers = ns.getSchema()[6];
-          const payloadSchema = [
-            3,
-            namespace,
-            name,
-            ns.getMergedTraits(),
-            payloadMemberNames,
-            payloadMemberSchemas,
-            void 0
-          ];
-          if (requiredMembers) {
-            payloadSchema[6] = requiredMembers;
+        const operationPath = operation2[1];
+        const pathSegments = operation2[3];
+        if (operationPath && pathSegments && request2.path.endsWith(operationPath)) {
+          request2.path = request2.path.slice(0, -operationPath.length) + this.serializePath(pathSegments, labels, bindings);
+        }
+        if (hasBodyValue && bodySchema) {
+          if (directSerializer) {
+            directSerializer.writeCodec(bodySchema, input);
           } else {
-            payloadSchema.pop();
+            serializer.write(bodySchema, input);
           }
-          serializer.write(payloadSchema, input);
           payload2 = serializer.flush();
         }
-        request2.headers = headers;
-        request2.query = query;
         request2.body = payload2;
-        return request2;
+        return eventStream;
       }
-      serializeQuery(ns, data, query) {
-        const serializer = this.serializer;
-        const traits = ns.getMergedTraits();
-        if (traits.httpQueryParams) {
+      serializeQuery(value, data, wireName, query, directSerializer) {
+        const [ns, flags, collectionValue] = value;
+        const traits = directSerializer ? void 0 : ns.getMergedTraits();
+        if (wireName === void 0) {
           for (const key in data) {
-            if (!hasOwn(data, key)) {
+            if (!hasOwn(data, key) || key in query) {
               continue;
             }
-            if (!(key in query)) {
-              const val = data[key];
-              const valueSchema = ns.getValueSchema();
-              Object.assign(valueSchema.getMergedTraits(), {
+            if (!directSerializer) {
+              Object.assign(collectionValue[0].getMergedTraits(), {
                 ...traits,
                 httpQuery: key,
                 httpQueryParams: void 0
               });
-              this.serializeQuery(valueSchema, val, query);
             }
+            this.serializeQuery(collectionValue, data[key], key, query, directSerializer);
           }
           return;
         }
-        if (ns.isListSchema()) {
-          const sparse = !!ns.getMergedTraits().sparse;
+        if ((flags & 192) === 64) {
           const buffer = [];
           for (const item of data) {
-            serializer.write([ns.getValueSchema(), traits], item);
-            const serializable = serializer.flush();
-            if (sparse || serializable !== void 0) {
-              buffer.push(serializable);
+            const serialized = this.serializeHttpValue(collectionValue, item, 34, directSerializer, directSerializer ? collectionValue[0] : [collectionValue[0], traits]);
+            if (flags >> 13 & 1 || serialized !== void 0) {
+              buffer.push(serialized);
             }
           }
-          query[traits.httpQuery] = buffer;
+          query[wireName] = buffer;
         } else {
-          serializer.write([ns, traits], data);
-          query[traits.httpQuery] = serializer.flush();
+          query[wireName] = this.serializeHttpValue(value, data, 34, directSerializer, directSerializer ? ns : [ns, traits]);
         }
+      }
+      serializeHttpValue(value, data, location, directSerializer, schema = value[0]) {
+        const flags = value[1];
+        const type = flags & 255;
+        if (directSerializer && !(flags & 1792) && (type <= 2 || type === 17 || type === 19)) {
+          return String(data);
+        }
+        if (directSerializer) {
+          directSerializer.writeHttpBinding(value, data, location);
+        } else {
+          this.serializer.write(schema, data);
+        }
+        return this.serializer.flush();
+      }
+      serializePath(segments, labels, bindings) {
+        let path = "";
+        for (const [value, kind] of segments) {
+          if (kind === 0) {
+            path += value;
+            continue;
+          }
+          const replacement = labels?.[value];
+          if (replacement === void 0) {
+            if (hasOwn(bindings.byName, value) && bindings.byName[value][2] === 33) {
+              throw new Error(`No value provided for input HTTP label: ${value}.`);
+            }
+            path += `{${value}${kind === 2 ? "+" : ""}}`;
+          } else {
+            path += kind === 2 ? replacement.split("/").map(extendedEncodeURIComponent).join("/") : extendedEncodeURIComponent(replacement);
+          }
+        }
+        return path;
       }
       async deserializeResponse(operationSchema, context3, response) {
         const deserializer = this.deserializer;
-        const ns = NormalizedSchema.of(operationSchema.output);
+        const directDeserializer = typeof deserializer.readCodec === "function" ? deserializer : void 0;
+        const ns = HttpBindingNormalizedSchema.of(operationSchema.output);
+        const responseBindings = ns.getHttpBindings().response;
         const dataObject = {};
         if (response.statusCode >= 300) {
           const bytes = await collectBody(response.body, context3);
@@ -29262,106 +29515,93 @@ var init_HttpBindingProtocol = __esm({
           await this.handleError(operationSchema, context3, response, dataObject, this.deserializeMetadata(response));
           throw new Error("@smithy/core/protocols - HTTP Protocol error handler failed to throw.");
         }
-        for (const header in response.headers) {
-          if (!hasOwn(response.headers, header)) {
-            continue;
-          }
-          const value = response.headers[header];
-          delete response.headers[header];
-          response.headers[header.toLowerCase()] = value;
-        }
         const nonHttpBindingMembers = await this.deserializeHttpMessage(ns, context3, response, dataObject);
         if (nonHttpBindingMembers.length) {
           const bytes = await collectBody(response.body, context3);
           if (bytes.byteLength > 0) {
-            const dataFromBody = await deserializer.read(ns, bytes);
+            const dataFromBody = await (directDeserializer ? directDeserializer.readCodec(responseBindings.syntheticBodySchema, bytes) : deserializer.read(responseBindings.syntheticBodySchema, bytes));
             for (const member2 of nonHttpBindingMembers) {
               if (dataFromBody[member2] != null) {
                 dataObject[member2] = dataFromBody[member2];
               }
             }
           }
-        } else if (nonHttpBindingMembers.discardResponseBody) {
+        } else if (!responseBindings.bindings.payload) {
           await collectBody(response.body, context3);
         }
         dataObject.$metadata = this.deserializeMetadata(response);
         return dataObject;
       }
       async deserializeHttpMessage(schema, context3, response, arg4, arg5) {
-        let dataObject;
-        if (arg4 instanceof Set) {
-          dataObject = arg5;
-        } else {
-          dataObject = arg4;
-        }
-        let discardResponseBody = true;
+        const dataObject = arg4 instanceof Set ? arg5 : arg4;
         const deserializer = this.deserializer;
-        const ns = NormalizedSchema.of(schema);
-        const nonHttpBindingMembers = [];
-        for (const [memberName, memberSchema] of ns.structIterator()) {
-          const memberTraits = memberSchema.getMemberTraits();
-          if (memberTraits.httpPayload) {
-            discardResponseBody = false;
-            const isStreaming = memberSchema.isStreaming();
-            if (isStreaming) {
-              const isEventStream = memberSchema.isStructSchema();
-              if (isEventStream) {
-                dataObject[memberName] = await this.deserializeEventStream({
-                  response,
-                  responseSchema: ns
-                });
-              } else {
-                dataObject[memberName] = sdkStreamMixin2(response.body);
-              }
-            } else if (response.body) {
-              const bytes = await collectBody(response.body, context3);
-              if (bytes.byteLength > 0) {
-                dataObject[memberName] = await deserializer.read(memberSchema, bytes);
-              }
+        const directDeserializer = typeof deserializer.readCodec === "function" ? deserializer : void 0;
+        const ns = HttpBindingNormalizedSchema.of(schema);
+        const { bodyMemberNames, bindings: { payload: payload2, statusCode, headers: responseHeaders, prefixHeaders } } = ns.getHttpBindings().response;
+        const headers = response.headers;
+        if (payload2) {
+          const [memberName, value] = payload2;
+          const [memberSchema, flags] = value;
+          const stream4 = flags >> 11 & 3;
+          if (stream4) {
+            if (stream4 === 2) {
+              dataObject[memberName] = await this.deserializeEventStream({
+                response,
+                responseSchema: ns
+              });
+            } else {
+              dataObject[memberName] = sdkStreamMixin2(response.body);
             }
-          } else if (memberTraits.httpHeader) {
-            const key = String(memberTraits.httpHeader).toLowerCase();
-            const value = response.headers[key];
-            if (null != value) {
-              if (memberSchema.isListSchema()) {
-                const headerListValueSchema = memberSchema.getValueSchema();
-                headerListValueSchema.getMergedTraits().httpHeader = key;
-                let sections;
-                if (headerListValueSchema.isTimestampSchema() && headerListValueSchema.getSchema() === 4) {
-                  sections = splitEvery(value, ",", 2);
-                } else {
-                  sections = splitHeader(value);
-                }
-                const list2 = [];
-                for (const section of sections) {
-                  list2.push(await deserializer.read(headerListValueSchema, section.trim()));
-                }
-                dataObject[memberName] = list2;
-              } else {
-                dataObject[memberName] = await deserializer.read(memberSchema, value);
-              }
+          } else if (response.body) {
+            const bytes = await collectBody(response.body, context3);
+            if (bytes.byteLength > 0) {
+              dataObject[memberName] = await (directDeserializer ? directDeserializer.readPayload(value, bytes) : deserializer.read(memberSchema, bytes));
             }
-          } else if (memberTraits.httpPrefixHeaders !== void 0) {
-            dataObject[memberName] = {};
-            for (const header in response.headers) {
-              if (!hasOwn(response.headers, header)) {
-                continue;
-              }
-              if (header.startsWith(memberTraits.httpPrefixHeaders)) {
-                const value = response.headers[header];
-                const valueSchema = memberSchema.getValueSchema();
-                valueSchema.getMergedTraits().httpHeader = header;
-                dataObject[memberName][header.slice(memberTraits.httpPrefixHeaders.length)] = await deserializer.read(valueSchema, value);
-              }
-            }
-          } else if (memberTraits.httpResponseCode) {
-            dataObject[memberName] = response.statusCode;
-          } else {
-            nonHttpBindingMembers.push(memberName);
           }
         }
-        nonHttpBindingMembers.discardResponseBody = discardResponseBody;
-        return nonHttpBindingMembers;
+        for (const header in headers) {
+          if (!hasOwn(headers, header)) {
+            continue;
+          }
+          const lower = header.toLowerCase();
+          const headerValue = headers[header];
+          if (lower !== header) {
+            delete headers[header];
+            headers[lower] = headerValue;
+          }
+          const binding = hasOwn(responseHeaders, lower) ? responseHeaders[lower] : void 0;
+          if (!binding) {
+            continue;
+          }
+          const [memberName, [memberSchema, flags, collectionValue], , wireName] = binding;
+          if (collectionValue) {
+            const sections = flags >> 16 & 1 ? splitEvery(headerValue, ",", 2) : splitHeader(headerValue);
+            const list2 = [];
+            for (const section of sections) {
+              list2.push(directDeserializer ? directDeserializer.readHttpBinding(collectionValue, section.trim(), 38) : await deserializer.read([collectionValue[0], { httpHeader: wireName }], section.trim()));
+            }
+            dataObject[memberName] = list2;
+          } else {
+            dataObject[memberName] = directDeserializer ? directDeserializer.readHttpBinding(binding[1], headerValue, 38) : await deserializer.read(memberSchema, headerValue);
+          }
+        }
+        for (const [memberName, [, , collectionValue], , wireName] of prefixHeaders) {
+          dataObject[memberName] = {};
+          for (const header in headers) {
+            if (!hasOwn(headers, header)) {
+              continue;
+            }
+            if (!header.startsWith(wireName)) {
+              continue;
+            }
+            const headerValue = headers[header];
+            dataObject[memberName][header.slice(wireName.length)] = directDeserializer ? directDeserializer.readHttpBinding(collectionValue, headerValue, 38) : await deserializer.read([collectionValue[0], { httpHeader: header }], headerValue);
+          }
+        }
+        if (statusCode) {
+          dataObject[statusCode[0]] = response.statusCode;
+        }
+        return bodyMemberNames;
       }
     };
   }
@@ -29471,12 +29711,13 @@ var init_RpcProtocol = __esm({
 });
 
 // node_modules/@smithy/core/dist-es/submodules/protocols/AbstractRpcV2Protocol.js
-var AbstractRpcV2Protocol;
+var EVENT_STREAM_CONTENT_TYPE, AbstractRpcV2Protocol;
 var init_AbstractRpcV2Protocol = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/AbstractRpcV2Protocol.js"() {
     init_schema();
     init_transport();
     init_RpcProtocol();
+    EVENT_STREAM_CONTENT_TYPE = "application/vnd.amazon.eventstream";
     AbstractRpcV2Protocol = class extends RpcProtocol {
       constructor({ defaultNamespace, errorTypeRegistries: errorTypeRegistries5 }) {
         super({ defaultNamespace, errorTypeRegistries: errorTypeRegistries5 });
@@ -29493,6 +29734,12 @@ var init_AbstractRpcV2Protocol = __esm({
           delete request2.headers["content-type"];
         } else {
           this.applyEmptyBody(request2);
+        }
+        if (NormalizedSchema.of(operationSchema.input).getEventStreamMember()) {
+          request2.headers["content-type"] = EVENT_STREAM_CONTENT_TYPE;
+        }
+        if (NormalizedSchema.of(operationSchema.output).getEventStreamMember()) {
+          request2.headers["accept"] = EVENT_STREAM_CONTENT_TYPE;
         }
         const { service, operation: operation2 } = getSmithyContext(context3);
         const path = `/service/${service}/operation/${operation2}`;
@@ -29606,30 +29853,13 @@ var init_requestBuilder = __esm({
   }
 });
 
-// node_modules/@smithy/core/dist-es/submodules/protocols/serde/determineTimestampFormat.js
-function determineTimestampFormat(ns, settings) {
-  if (settings.timestampFormat.useTrait) {
-    if (ns.isTimestampSchema() && (ns.getSchema() === 5 || ns.getSchema() === 6 || ns.getSchema() === 7)) {
-      return ns.getSchema();
-    }
-  }
-  const { httpLabel, httpPrefixHeaders, httpHeader, httpQuery } = ns.getMergedTraits();
-  const bindingFormat = settings.httpBindings ? typeof httpPrefixHeaders === "string" || Boolean(httpHeader) ? 6 : Boolean(httpQuery) || Boolean(httpLabel) ? 5 : void 0 : void 0;
-  return bindingFormat ?? settings.timestampFormat.default;
-}
-var init_determineTimestampFormat = __esm({
-  "node_modules/@smithy/core/dist-es/submodules/protocols/serde/determineTimestampFormat.js"() {
-  }
-});
-
 // node_modules/@smithy/core/dist-es/submodules/protocols/serde/FromStringShapeDeserializer.js
 var FromStringShapeDeserializer;
 var init_FromStringShapeDeserializer = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/serde/FromStringShapeDeserializer.js"() {
-    init_schema();
     init_serde();
+    init_HttpBindingNormalizedSchema();
     init_SerdeContext();
-    init_determineTimestampFormat();
     FromStringShapeDeserializer = class extends SerdeContext {
       settings;
       constructor(settings) {
@@ -29637,57 +29867,61 @@ var init_FromStringShapeDeserializer = __esm({
         this.settings = settings;
       }
       read(_schema, data) {
-        const ns = NormalizedSchema.of(_schema);
-        if (ns.isListSchema()) {
-          return splitHeader(data).map((item) => this.read(ns.getValueSchema(), item));
-        }
-        if (ns.isBlobSchema()) {
-          return (this.serdeContext?.base64Decoder ?? fromBase64)(data);
-        }
-        if (ns.isTimestampSchema()) {
-          const format2 = determineTimestampFormat(ns, this.settings);
-          switch (format2) {
-            case 5:
-              return _parseRfc3339DateTimeWithOffset(data);
-            case 6:
-              return _parseRfc7231DateTime(data);
-            case 7:
-              return _parseEpochTimestamp(data);
-            default:
-              console.warn("Missing timestamp format, parsing value with Date constructor:", data);
-              return new Date(data);
-          }
-        }
-        if (ns.isStringSchema()) {
-          const mediaType = ns.getMergedTraits().mediaType;
-          let intermediateValue = data;
-          if (mediaType) {
-            if (ns.getMergedTraits().httpHeader) {
-              intermediateValue = this.base64ToUtf8(intermediateValue);
-            }
-            const isJson = mediaType === "application/json" || mediaType.endsWith("+json");
-            if (isJson) {
-              intermediateValue = LazyJsonString.from(intermediateValue);
-            }
-            return intermediateValue;
-          }
-        }
-        if (ns.isNumericSchema()) {
-          return Number(data);
-        }
-        if (ns.isBigIntegerSchema()) {
-          return BigInt(data);
-        }
-        if (ns.isBigDecimalSchema()) {
-          return new NumericValue(data, "bigDecimal");
-        }
-        if (ns.isBooleanSchema()) {
-          return String(data).toLowerCase() === "true";
-        }
-        return data;
+        const ns = HttpBindingNormalizedSchema.of(_schema);
+        const traits = ns.getMergedTraits();
+        const location = ns.getHttpBindingLocation(traits);
+        return this.readHttpBinding(ns.getHttpBindingValue(location, traits), data, location);
       }
-      base64ToUtf8(base64String) {
-        return (this.serdeContext?.utf8Encoder ?? toUtf8)((this.serdeContext?.base64Decoder ?? fromBase64)(base64String));
+      readHttpBinding([ns, flags, collectionValue], data, location) {
+        const schema = flags & 255;
+        if ((schema & 192) === 64) {
+          collectionValue ??= ns.getHttpBindingCollectionValue(location);
+          return splitHeader(data).map((item) => this.readHttpBinding(collectionValue, item, location));
+        }
+        switch (schema) {
+          case 21:
+          case 42:
+            return (this.serdeContext?.base64Decoder ?? fromBase64)(data);
+          case 4:
+          case 5:
+          case 6:
+          case 7: {
+            const bindingFormat = this.settings.httpBindings ? flags >> 14 & 3 : 0;
+            const format2 = this.settings.timestampFormat.useTrait && schema > 4 ? schema : bindingFormat ? bindingFormat + 4 : this.settings.timestampFormat.default;
+            switch (format2) {
+              case 5:
+                return _parseRfc3339DateTimeWithOffset(data);
+              case 6:
+                return _parseRfc7231DateTime(data);
+              case 7:
+                return _parseEpochTimestamp(data);
+              default:
+                console.warn("Missing timestamp format, parsing value with Date constructor:", data);
+                return new Date(data);
+            }
+          }
+          case 0: {
+            const media = flags >> 8 & 3;
+            if (!media) {
+              return data;
+            }
+            let intermediateValue = data;
+            if ((location & 6) === 6) {
+              intermediateValue = (this.serdeContext?.utf8Encoder ?? toUtf8)((this.serdeContext?.base64Decoder ?? fromBase64)(intermediateValue));
+            }
+            return media === 2 ? LazyJsonString.from(intermediateValue) : intermediateValue;
+          }
+          case 1:
+            return Number(data);
+          case 2:
+            return data.toLowerCase() === "true";
+          case 17:
+            return BigInt(data);
+          case 19:
+            return new NumericValue(data, "bigDecimal");
+          default:
+            return data;
+        }
       }
     };
   }
@@ -29697,8 +29931,8 @@ var init_FromStringShapeDeserializer = __esm({
 var HttpInterceptingShapeDeserializer;
 var init_HttpInterceptingShapeDeserializer = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/serde/HttpInterceptingShapeDeserializer.js"() {
-    init_schema();
     init_serde();
+    init_HttpBindingNormalizedSchema();
     init_SerdeContext();
     init_FromStringShapeDeserializer();
     HttpInterceptingShapeDeserializer = class extends SerdeContext {
@@ -29715,27 +29949,33 @@ var init_HttpInterceptingShapeDeserializer = __esm({
         this.serdeContext = serdeContext;
       }
       read(schema, data) {
-        const ns = NormalizedSchema.of(schema);
+        const ns = HttpBindingNormalizedSchema.of(schema);
         const traits = ns.getMergedTraits();
-        const toString3 = this.serdeContext?.utf8Encoder ?? toUtf8;
         if (traits.httpHeader || traits.httpResponseCode) {
-          return this.stringDeserializer.read(ns, toString3(data));
+          const value = ns.getHttpBindingValue(38, traits);
+          return this.readHttpBinding(value, data, 38);
         }
         if (traits.httpPayload) {
-          if (ns.isBlobSchema()) {
-            const toBytes = this.serdeContext?.utf8Decoder ?? fromUtf8;
-            if (typeof data === "string") {
-              return toBytes(data);
-            }
-            return data;
-          } else if (ns.isStringSchema()) {
-            if ("byteLength" in data) {
-              return toString3(data);
-            }
-            return data;
-          }
+          return this.readPayload(ns.getHttpBindingValue(36, traits), data);
         }
-        return this.codecDeserializer.read(ns, data);
+        return this.readCodec(ns, data);
+      }
+      readHttpBinding(binding, data, location) {
+        const value = typeof data === "string" ? data : (this.serdeContext?.utf8Encoder ?? toUtf8)(data);
+        return this.stringDeserializer.readHttpBinding(binding, value, location);
+      }
+      readPayload([schema, flags], data) {
+        const type = flags & 255;
+        if (type === 21 || type === 42) {
+          return typeof data === "string" ? (this.serdeContext?.utf8Decoder ?? fromUtf8)(data) : data;
+        }
+        if (type === 0) {
+          return typeof data === "string" ? data : (this.serdeContext?.utf8Encoder ?? toUtf8)(data);
+        }
+        return this.readCodec(schema, data);
+      }
+      readCodec(schema, data) {
+        return this.codecDeserializer.read(schema, data);
       }
     };
   }
@@ -29745,10 +29985,9 @@ var init_HttpInterceptingShapeDeserializer = __esm({
 var ToStringShapeSerializer;
 var init_ToStringShapeSerializer = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/serde/ToStringShapeSerializer.js"() {
-    init_schema();
     init_serde();
+    init_HttpBindingNormalizedSchema();
     init_SerdeContext();
-    init_determineTimestampFormat();
     ToStringShapeSerializer = class extends SerdeContext {
       settings;
       stringBuffer = "";
@@ -29757,18 +29996,25 @@ var init_ToStringShapeSerializer = __esm({
         this.settings = settings;
       }
       write(schema, value) {
-        const ns = NormalizedSchema.of(schema);
+        const ns = HttpBindingNormalizedSchema.of(schema);
+        const traits = ns.getMergedTraits();
+        const location = ns.getHttpBindingLocation(traits);
+        this.writeHttpBinding(ns.getHttpBindingValue(location, traits), value, location);
+      }
+      writeHttpBinding([ns, flags, collectionValue], value, location) {
+        const schema = flags & 255;
         switch (typeof value) {
           case "object":
             if (value === null) {
               this.stringBuffer = "null";
               return;
             }
-            if (ns.isTimestampSchema()) {
+            if (schema >= 4 && schema <= 7) {
               if (!(value instanceof Date)) {
                 throw new Error(`@smithy/core/protocols - received non-Date value ${value} when schema expected Date in ${ns.getName(true)}`);
               }
-              const format2 = determineTimestampFormat(ns, this.settings);
+              const bindingFormat = this.settings.httpBindings ? flags >> 14 & 3 : 0;
+              const format2 = this.settings.timestampFormat.useTrait && schema > 4 ? schema : bindingFormat ? bindingFormat + 4 : this.settings.timestampFormat.default;
               switch (format2) {
                 case 5:
                   this.stringBuffer = value.toISOString().replace(".000Z", "Z");
@@ -29785,20 +30031,22 @@ var init_ToStringShapeSerializer = __esm({
               }
               return;
             }
-            if (ns.isBlobSchema() && "byteLength" in value) {
+            if ((schema === 21 || schema === 42) && "byteLength" in value) {
               this.stringBuffer = (this.serdeContext?.base64Encoder ?? toBase64)(value);
               return;
             }
-            if (ns.isListSchema() && Array.isArray(value)) {
+            if ((schema & 192) === 64 && Array.isArray(value)) {
+              collectionValue ??= ns.getHttpBindingCollectionValue(location);
+              const valueSchemaType = collectionValue[1] & 255;
+              const isTimestamp = valueSchemaType >= 4 && valueSchemaType <= 7;
               let buffer = "";
               for (const item of value) {
-                this.write([ns.getValueSchema(), ns.getMergedTraits()], item);
+                this.writeHttpBinding(collectionValue, item, location);
                 const headerItem = this.flush();
-                const serialized = ns.getValueSchema().isTimestampSchema() ? headerItem : quoteHeader(headerItem);
-                if (buffer !== "") {
+                if (buffer) {
                   buffer += ", ";
                 }
-                buffer += serialized;
+                buffer += isTimestamp ? headerItem : quoteHeader(headerItem);
               }
               this.stringBuffer = buffer;
               return;
@@ -29806,26 +30054,19 @@ var init_ToStringShapeSerializer = __esm({
             this.stringBuffer = JSON.stringify(value, null, 2);
             break;
           case "string":
-            const mediaType = ns.getMergedTraits().mediaType;
+            const media = flags >> 8 & 3;
             let intermediateValue = value;
-            if (mediaType) {
-              const isJson = mediaType === "application/json" || mediaType.endsWith("+json");
-              if (isJson) {
-                intermediateValue = LazyJsonString.from(intermediateValue);
-              }
-              if (ns.getMergedTraits().httpHeader) {
-                this.stringBuffer = (this.serdeContext?.base64Encoder ?? toBase64)(intermediateValue.toString());
-                return;
-              }
+            if (media === 2) {
+              intermediateValue = LazyJsonString.from(intermediateValue);
+            }
+            if (media && (location & 6) === 6) {
+              this.stringBuffer = (this.serdeContext?.base64Encoder ?? toBase64)(intermediateValue.toString());
+              return;
             }
             this.stringBuffer = value;
             break;
           default:
-            if (ns.isIdempotencyToken()) {
-              this.stringBuffer = generateIdempotencyToken();
-            } else {
-              this.stringBuffer = String(value);
-            }
+            this.stringBuffer = flags >> 10 & 1 ? generateIdempotencyToken() : String(value);
         }
       }
       flush() {
@@ -29841,7 +30082,7 @@ var init_ToStringShapeSerializer = __esm({
 var HttpInterceptingShapeSerializer;
 var init_HttpInterceptingShapeSerializer = __esm({
   "node_modules/@smithy/core/dist-es/submodules/protocols/serde/HttpInterceptingShapeSerializer.js"() {
-    init_schema();
+    init_HttpBindingNormalizedSchema();
     init_ToStringShapeSerializer();
     HttpInterceptingShapeSerializer = class {
       codecSerializer;
@@ -29856,14 +30097,21 @@ var init_HttpInterceptingShapeSerializer = __esm({
         this.stringSerializer.setSerdeContext(serdeContext);
       }
       write(schema, value) {
-        const ns = NormalizedSchema.of(schema);
+        const ns = HttpBindingNormalizedSchema.of(schema);
         const traits = ns.getMergedTraits();
         if (traits.httpHeader || traits.httpLabel || traits.httpQuery) {
-          this.stringSerializer.write(ns, value);
-          this.buffer = this.stringSerializer.flush();
+          const location = ns.getHttpBindingLocation(traits);
+          this.writeHttpBinding(ns.getHttpBindingValue(location, traits), value, location);
           return;
         }
-        return this.codecSerializer.write(ns, value);
+        this.writeCodec(ns, value);
+      }
+      writeHttpBinding(binding, value, location) {
+        this.stringSerializer.writeHttpBinding(binding, value, location);
+        this.buffer = this.stringSerializer.flush();
+      }
+      writeCodec(schema, value) {
+        this.codecSerializer.write(schema, value);
       }
       flush() {
         if (this.buffer !== void 0) {
@@ -29874,6 +30122,23 @@ var init_HttpInterceptingShapeSerializer = __esm({
         return this.codecSerializer.flush();
       }
     };
+  }
+});
+
+// node_modules/@smithy/core/dist-es/submodules/protocols/serde/determineTimestampFormat.js
+function determineTimestampFormat(ns, settings) {
+  if (settings.timestampFormat.useTrait) {
+    const schema = ns.getSchema();
+    if (schema === 5 || schema === 6 || schema === 7) {
+      return schema;
+    }
+  }
+  const { httpLabel, httpPrefixHeaders, httpHeader, httpQuery } = ns.getMergedTraits();
+  const bindingFormat = settings.httpBindings ? typeof httpPrefixHeaders === "string" || Boolean(httpHeader) ? 6 : Boolean(httpQuery) || Boolean(httpLabel) ? 5 : void 0 : void 0;
+  return bindingFormat ?? settings.timestampFormat.default;
+}
+var init_determineTimestampFormat = __esm({
+  "node_modules/@smithy/core/dist-es/submodules/protocols/serde/determineTimestampFormat.js"() {
   }
 });
 
@@ -31958,21 +32223,26 @@ var init_hostHeaderMiddleware = __esm({
 var loggerMiddleware, loggerMiddlewareOptions, getLoggerPlugin;
 var init_loggerMiddleware = __esm({
   "node_modules/@aws-sdk/core/dist-es/submodules/client/middleware-logger/loggerMiddleware.js"() {
+    init_client2();
     loggerMiddleware = () => (next, context3) => async (args) => {
       try {
         const response = await next(args);
-        const { clientName, commandName, logger: logger2, dynamoDbDocumentClientOptions = {} } = context3;
-        const { overrideInputFilterSensitiveLog, overrideOutputFilterSensitiveLog } = dynamoDbDocumentClientOptions;
-        const inputFilterSensitiveLog = overrideInputFilterSensitiveLog ?? context3.inputFilterSensitiveLog;
-        const outputFilterSensitiveLog = overrideOutputFilterSensitiveLog ?? context3.outputFilterSensitiveLog;
-        const { $metadata, ...outputWithoutMetadata } = response.output;
-        logger2?.info?.({
-          clientName,
-          commandName,
-          input: inputFilterSensitiveLog(args.input),
-          output: outputFilterSensitiveLog(outputWithoutMetadata),
-          metadata: $metadata
-        });
+        const { logger: logger2 } = context3;
+        const isNoOpLogger = logger2 instanceof NoOpLogger;
+        if (logger2 && !isNoOpLogger) {
+          const { clientName, commandName, dynamoDbDocumentClientOptions = {} } = context3;
+          const { overrideInputFilterSensitiveLog, overrideOutputFilterSensitiveLog } = dynamoDbDocumentClientOptions;
+          const inputFilterSensitiveLog = overrideInputFilterSensitiveLog ?? context3.inputFilterSensitiveLog;
+          const outputFilterSensitiveLog = overrideOutputFilterSensitiveLog ?? context3.outputFilterSensitiveLog;
+          const { $metadata, ...outputWithoutMetadata } = response.output;
+          logger2.info?.({
+            clientName,
+            commandName,
+            input: inputFilterSensitiveLog(args.input),
+            output: outputFilterSensitiveLog(outputWithoutMetadata),
+            metadata: $metadata
+          });
+        }
         return response;
       } catch (error3) {
         const { clientName, commandName, logger: logger2, dynamoDbDocumentClientOptions = {} } = context3;
@@ -33118,13 +33388,14 @@ var init_constants4 = __esm({
 function isNodeJsHttp2TransientError(error3) {
   return error3.code === "ERR_HTTP2_STREAM_ERROR" && error3.message.includes("NGHTTP2_REFUSED_STREAM");
 }
-var isRetryableByTrait, isClockSkewError, isClockSkewCorrectedError, isBrowserNetworkError, isThrottlingError, isTransientError, isServerError;
+var isRetryableByTrait, isClockSkewError, isClockSkewCorrectedError, isCredentialsInvalidatedError, isBrowserNetworkError, isThrottlingError, isTransientError, isServerError;
 var init_service_error_classification = __esm({
   "node_modules/@smithy/core/dist-es/submodules/retry/service-error-classification/service-error-classification.js"() {
     init_constants4();
     isRetryableByTrait = (error3) => error3?.$retryable !== void 0;
     isClockSkewError = (error3) => CLOCK_SKEW_ERROR_CODES.includes(error3.name);
     isClockSkewCorrectedError = (error3) => error3.$metadata?.clockSkewCorrected;
+    isCredentialsInvalidatedError = (error3) => error3.$metadata?.credentialsInvalidated;
     isBrowserNetworkError = (error3) => {
       const errorMessages = /* @__PURE__ */ new Set([
         "Failed to fetch",
@@ -33140,7 +33411,7 @@ var init_service_error_classification = __esm({
       return errorMessages.has(error3.message);
     };
     isThrottlingError = (error3) => error3.$metadata?.httpStatusCode === 429 || THROTTLING_ERROR_CODES.includes(error3.name) || error3.$retryable?.throttling == true;
-    isTransientError = (error3, depth = 0) => error3?.name !== "AbortError" && (isRetryableByTrait(error3) || isClockSkewCorrectedError(error3) || error3.name === "InvalidSignatureException" && error3.message?.includes("Signature expired") || TRANSIENT_ERROR_CODES.includes(error3.name) || NODEJS_TIMEOUT_ERROR_CODES.includes(error3?.code || "") || NODEJS_NETWORK_ERROR_CODES.includes(error3?.code || "") || TRANSIENT_ERROR_STATUS_CODES.includes(error3.$metadata?.httpStatusCode || 0) || isBrowserNetworkError(error3) || isNodeJsHttp2TransientError(error3) || error3.cause !== void 0 && depth <= 10 && isTransientError(error3.cause, depth + 1));
+    isTransientError = (error3, depth = 0) => error3?.name !== "AbortError" && (isRetryableByTrait(error3) || isClockSkewCorrectedError(error3) || isCredentialsInvalidatedError(error3) || error3.name === "InvalidSignatureException" && error3.message?.includes("Signature expired") || TRANSIENT_ERROR_CODES.includes(error3.name) || NODEJS_TIMEOUT_ERROR_CODES.includes(error3?.code || "") || NODEJS_NETWORK_ERROR_CODES.includes(error3?.code || "") || TRANSIENT_ERROR_STATUS_CODES.includes(error3.$metadata?.httpStatusCode || 0) || isBrowserNetworkError(error3) || isNodeJsHttp2TransientError(error3) || error3.cause !== void 0 && depth <= 10 && isTransientError(error3.cause, depth + 1));
     isServerError = (error3) => {
       if (error3.$metadata?.httpStatusCode !== void 0) {
         const statusCode = error3.$metadata.httpStatusCode;
@@ -33165,7 +33436,7 @@ var init_race = __esm({
       let cleanup = () => {
       };
       const aborted = new Promise((_, reject) => {
-        const handler2 = () => reject(createAbortError());
+        const handler2 = () => reject(createAbortError(signal));
         if (signal.aborted) {
           handler2();
         } else if (typeof signal.addEventListener === "function") {
@@ -33177,7 +33448,13 @@ var init_race = __esm({
       });
       return Promise.race([promise, aborted]).finally(cleanup);
     };
-    createAbortError = () => Object.assign(new Error("Request aborted"), { name: "AbortError" });
+    createAbortError = (signal) => {
+      const reason = signal.reason;
+      if (reason instanceof Error) {
+        return Object.assign(new Error("Request aborted"), { name: "AbortError", cause: reason });
+      }
+      return Object.assign(new Error(reason ? String(reason) : "Request aborted"), { name: "AbortError" });
+    };
     isAbortError = (error3) => typeof error3 === "object" && error3 !== null && "name" in error3 && error3.name === "AbortError";
   }
 });
@@ -33307,9 +33584,12 @@ function bindRetryMiddleware(isStreamingPayload2) {
             throw lastError;
           }
           try {
+            if (abortSignal?.aborted) {
+              throw lastError;
+            }
             retryToken = await race(retryStrategy.refreshRetryTokenForRetry(retryToken, retryErrorInfo), abortSignal);
           } catch (refreshError) {
-            if (abortSignal?.aborted && isAbortError(refreshError)) {
+            if (refreshError !== lastError && abortSignal?.aborted && isAbortError(refreshError)) {
               throw refreshError;
             }
             if (!lastError.$metadata) {
@@ -34090,6 +34370,7 @@ __export(retry_exports, {
   isBrowserNetworkError: () => isBrowserNetworkError,
   isClockSkewCorrectedError: () => isClockSkewCorrectedError,
   isClockSkewError: () => isClockSkewError,
+  isCredentialsInvalidatedError: () => isCredentialsInvalidatedError,
   isNodeJsHttp2TransientError: () => isNodeJsHttp2TransientError,
   isRetryableByTrait: () => isRetryableByTrait,
   isServerError: () => isServerError,
@@ -34440,6 +34721,7 @@ var init_bowser = __esm({
       "Android Browser": "android",
       BaiduSpider: "baiduspider",
       Bada: "bada",
+      "Bertina Browser": "bertina",
       BingCrawler: "bingcrawler",
       Brave: "brave",
       BlackBerry: "blackberry",
@@ -34454,6 +34736,7 @@ var init_bowser = __esm({
       Epiphany: "epiphany",
       FacebookExternalHit: "facebookexternalhit",
       Firefox: "firefox",
+      Freebox: "freebox",
       Focus: "focus",
       Generic: "generic",
       "Google Search": "google_search",
@@ -34513,6 +34796,7 @@ var init_bowser = __esm({
       android: "Android Browser",
       baiduspider: "BaiduSpider",
       bada: "Bada",
+      bertina: "Bertina Browser",
       bingcrawler: "BingCrawler",
       blackberry: "BlackBerry",
       brave: "Brave",
@@ -34528,6 +34812,7 @@ var init_bowser = __esm({
       epiphany: "Epiphany",
       facebookexternalhit: "FacebookExternalHit",
       firefox: "Firefox",
+      freebox: "Freebox",
       focus: "Focus",
       generic: "Generic",
       google_search: "Google Search",
@@ -35047,7 +35332,7 @@ var init_bowser = __esm({
         var browser = {
           name: "Opera"
         };
-        var version = Utils.getFirstMatch(/(?:opr|opios)[\s/](\S+)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua);
+        var version = Utils.getFirstMatch(/(?:opr|opios)[\s/](\d+(?:\.\d+)*)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua);
         if (version) browser.version = version;
         return browser;
       }
@@ -35152,8 +35437,18 @@ var init_bowser = __esm({
         return browser;
       }
     }, {
-      test: [/yabrowser/i],
+      test: [/\sbertina\//i],
       describe: function describe38(ua) {
+        var browser = {
+          name: "Bertina Browser"
+        };
+        var version = Utils.getFirstMatch(/(?:bertina)\/(\d+(\.?_?\d+)+)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua);
+        if (version) browser.version = version;
+        return browser;
+      }
+    }, {
+      test: [/yabrowser/i],
+      describe: function describe39(ua) {
         var browser = {
           name: "Yandex Browser"
         };
@@ -35162,18 +35457,18 @@ var init_bowser = __esm({
         return browser;
       }
     }, {
-      test: [/ucbrowser/i],
-      describe: function describe39(ua) {
+      test: [/ucbrowser|ucmobile\//i, /\bucpc\//i, /\bubrowser\//i],
+      describe: function describe40(ua) {
         var browser = {
           name: "UC Browser"
         };
-        var version = Utils.getFirstMatch(commonVersionIdentifier, ua) || Utils.getFirstMatch(/(?:ucbrowser)[\s/](\d+(\.?_?\d+)+)/i, ua);
+        var version = Utils.getFirstMatch(/(?:ucbrowser[\s/]?|ucmobile\/|\bucpc\/|\bubrowser\/)(\d+(\.?_?\d+)+)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua);
         if (version) browser.version = version;
         return browser;
       }
     }, {
       test: [/Maxthon|mxios/i],
-      describe: function describe40(ua) {
+      describe: function describe41(ua) {
         var browser = {
           name: "Maxthon"
         };
@@ -35183,7 +35478,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/epiphany/i],
-      describe: function describe41(ua) {
+      describe: function describe42(ua) {
         var browser = {
           name: "Epiphany"
         };
@@ -35193,7 +35488,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/puffin/i],
-      describe: function describe42(ua) {
+      describe: function describe43(ua) {
         var browser = {
           name: "Puffin"
         };
@@ -35203,7 +35498,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/sleipnir/i],
-      describe: function describe43(ua) {
+      describe: function describe44(ua) {
         var browser = {
           name: "Sleipnir"
         };
@@ -35213,7 +35508,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/k-meleon/i],
-      describe: function describe44(ua) {
+      describe: function describe45(ua) {
         var browser = {
           name: "K-Meleon"
         };
@@ -35223,7 +35518,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/micromessenger/i],
-      describe: function describe45(ua) {
+      describe: function describe46(ua) {
         var browser = {
           name: "WeChat"
         };
@@ -35233,7 +35528,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/qqbrowser/i],
-      describe: function describe46(ua) {
+      describe: function describe47(ua) {
         var browser = {
           name: /qqbrowserlite/i.test(ua) ? "QQ Browser Lite" : "QQ Browser"
         };
@@ -35243,7 +35538,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/msie|trident/i],
-      describe: function describe47(ua) {
+      describe: function describe48(ua) {
         var browser = {
           name: "Internet Explorer"
         };
@@ -35253,7 +35548,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/\sedg\//i],
-      describe: function describe48(ua) {
+      describe: function describe49(ua) {
         var browser = {
           name: "Microsoft Edge"
         };
@@ -35263,7 +35558,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/edg([ea]|ios)\//i],
-      describe: function describe49(ua) {
+      describe: function describe50(ua) {
         var browser = {
           name: "Microsoft Edge"
         };
@@ -35276,7 +35571,7 @@ var init_bowser = __esm({
         if (parser.hasBrand("Vivaldi")) return true;
         return parser.test(/vivaldi/i);
       },
-      describe: function describe50(ua, parser) {
+      describe: function describe51(ua, parser) {
         var browser = {
           name: "Vivaldi"
         };
@@ -35293,7 +35588,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/seamonkey/i],
-      describe: function describe51(ua) {
+      describe: function describe52(ua) {
         var browser = {
           name: "SeaMonkey"
         };
@@ -35303,7 +35598,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/sailfish/i],
-      describe: function describe52(ua) {
+      describe: function describe53(ua) {
         var browser = {
           name: "Sailfish"
         };
@@ -35313,7 +35608,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/silk/i],
-      describe: function describe53(ua) {
+      describe: function describe54(ua) {
         var browser = {
           name: "Amazon Silk"
         };
@@ -35323,7 +35618,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/phantom/i],
-      describe: function describe54(ua) {
+      describe: function describe55(ua) {
         var browser = {
           name: "PhantomJS"
         };
@@ -35333,7 +35628,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/slimerjs/i],
-      describe: function describe55(ua) {
+      describe: function describe56(ua) {
         var browser = {
           name: "SlimerJS"
         };
@@ -35343,7 +35638,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/blackberry|\bbb\d+/i, /rim\stablet/i],
-      describe: function describe56(ua) {
+      describe: function describe57(ua) {
         var browser = {
           name: "BlackBerry"
         };
@@ -35353,7 +35648,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/(web|hpw)[o0]s/i],
-      describe: function describe57(ua) {
+      describe: function describe58(ua) {
         var browser = {
           name: "WebOS Browser"
         };
@@ -35363,7 +35658,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/bada/i],
-      describe: function describe58(ua) {
+      describe: function describe59(ua) {
         var browser = {
           name: "Bada"
         };
@@ -35373,7 +35668,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/tizen/i],
-      describe: function describe59(ua) {
+      describe: function describe60(ua) {
         var browser = {
           name: "Tizen"
         };
@@ -35383,7 +35678,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/qupzilla/i],
-      describe: function describe60(ua) {
+      describe: function describe61(ua) {
         var browser = {
           name: "QupZilla"
         };
@@ -35393,7 +35688,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/librewolf/i],
-      describe: function describe61(ua) {
+      describe: function describe62(ua) {
         var browser = {
           name: "LibreWolf"
         };
@@ -35403,7 +35698,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/firefox|iceweasel|fxios/i],
-      describe: function describe62(ua) {
+      describe: function describe63(ua) {
         var browser = {
           name: "Firefox"
         };
@@ -35413,7 +35708,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/electron/i],
-      describe: function describe63(ua) {
+      describe: function describe64(ua) {
         var browser = {
           name: "Electron"
         };
@@ -35423,7 +35718,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/sogoumobilebrowser/i, /metasr/i, /se 2\.[x]/i],
-      describe: function describe64(ua) {
+      describe: function describe65(ua) {
         var browser = {
           name: "Sogou Browser"
         };
@@ -35436,7 +35731,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/MiuiBrowser/i],
-      describe: function describe65(ua) {
+      describe: function describe66(ua) {
         var browser = {
           name: "Miui"
         };
@@ -35449,7 +35744,7 @@ var init_bowser = __esm({
         if (parser.hasBrand("DuckDuckGo")) return true;
         return parser.test(/\sDdg\/[\d.]+$/i);
       },
-      describe: function describe66(ua, parser) {
+      describe: function describe67(ua, parser) {
         var browser = {
           name: "DuckDuckGo"
         };
@@ -35468,7 +35763,7 @@ var init_bowser = __esm({
       test: function test3(parser) {
         return parser.hasBrand("Brave");
       },
-      describe: function describe67(ua, parser) {
+      describe: function describe68(ua, parser) {
         var browser = {
           name: "Brave"
         };
@@ -35483,17 +35778,17 @@ var init_bowser = __esm({
       }
     }, {
       test: [/chromium/i],
-      describe: function describe68(ua) {
+      describe: function describe69(ua) {
         var browser = {
           name: "Chromium"
         };
-        var version = Utils.getFirstMatch(/(?:chromium)[\s/](\d+(\.?_?\d+)+)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua);
+        var version = Utils.getFirstMatch(/(?:chromium)[\s/](\d+(\.?_?\d+)+)/i, ua) || Utils.getFirstMatch(commonVersionIdentifier, ua) || Utils.getFirstMatch(/(?:chrome)\/(\d+(\.?_?\d+)+)/i, ua);
         if (version) browser.version = version;
         return browser;
       }
     }, {
       test: [/ladybird/i],
-      describe: function describe69(ua) {
+      describe: function describe70(ua) {
         var browser = {
           name: "Ladybird"
         };
@@ -35503,7 +35798,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/chrome|crios|crmo/i],
-      describe: function describe70(ua) {
+      describe: function describe71(ua) {
         var browser = {
           name: "Chrome"
         };
@@ -35512,8 +35807,8 @@ var init_bowser = __esm({
         return browser;
       }
     }, {
-      test: [/GSA/i],
-      describe: function describe71(ua) {
+      test: [/\bGSA\//i],
+      describe: function describe72(ua) {
         var browser = {
           name: "Google Search"
         };
@@ -35527,7 +35822,7 @@ var init_bowser = __esm({
         var butAndroid = parser.test(/android/i);
         return notLikeAndroid && butAndroid;
       },
-      describe: function describe72(ua) {
+      describe: function describe73(ua) {
         var browser = {
           name: "Android Browser"
         };
@@ -35537,7 +35832,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/playstation 4/i],
-      describe: function describe73(ua) {
+      describe: function describe74(ua) {
         var browser = {
           name: "PlayStation 4"
         };
@@ -35546,8 +35841,18 @@ var init_bowser = __esm({
         return browser;
       }
     }, {
+      test: [/freebox/i],
+      describe: function describe75(ua) {
+        var browser = {
+          name: "Freebox"
+        };
+        var version = Utils.getFirstMatch(/navigateur web\/(\d+(\.\d+)+)/i, ua);
+        if (version) browser.version = version;
+        return browser;
+      }
+    }, {
       test: [/safari|applewebkit/i],
-      describe: function describe74(ua) {
+      describe: function describe76(ua) {
         var browser = {
           name: "Safari"
         };
@@ -35557,7 +35862,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/.*/i],
-      describe: function describe75(ua) {
+      describe: function describe77(ua) {
         var regexp = ua.search("\\(") !== -1 ? /^(.*)\/([^/]*)[ \t]\((.*)/ : /^(.*)\/([^/]*) /;
         return {
           name: Utils.getFirstMatch(regexp, ua),
@@ -35567,7 +35872,7 @@ var init_bowser = __esm({
     }];
     parser_os_default = [{
       test: [/Roku\/DVP/],
-      describe: function describe76(ua) {
+      describe: function describe78(ua) {
         var version = Utils.getFirstMatch(/Roku\/DVP-(\d+\.\d+)/i, ua);
         return {
           name: OS_MAP.Roku,
@@ -35576,7 +35881,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/windows phone/i],
-      describe: function describe77(ua) {
+      describe: function describe79(ua) {
         var version = Utils.getFirstMatch(/windows phone (?:os)?\s?(\d+(\.\d+)*)/i, ua);
         return {
           name: OS_MAP.WindowsPhone,
@@ -35585,7 +35890,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/windows /i],
-      describe: function describe78(ua) {
+      describe: function describe80(ua) {
         var version = Utils.getFirstMatch(/Windows ((NT|XP)( \d\d?.\d)?)/i, ua);
         var versionName = Utils.getWindowsVersionName(version);
         return {
@@ -35598,7 +35903,7 @@ var init_bowser = __esm({
       test: function test5(parser) {
         return Utils.isFirefoxOnIpad(parser.getUA());
       },
-      describe: function describe79(ua) {
+      describe: function describe81(ua) {
         var result = {
           name: OS_MAP.iOS
         };
@@ -35608,7 +35913,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/macintosh/i],
-      describe: function describe80(ua) {
+      describe: function describe82(ua) {
         var version = Utils.getFirstMatch(/mac os x (\d+(\.?_?\d+)+)/i, ua).replace(/[_\s]/g, ".");
         var versionName = Utils.getMacOSVersionName(version);
         var os3 = {
@@ -35620,8 +35925,10 @@ var init_bowser = __esm({
       }
     }, {
       test: [/(ipod|iphone|ipad)/i],
-      describe: function describe81(ua) {
+      describe: function describe83(ua) {
         var version = Utils.getFirstMatch(/os (\d+([_\s]\d+)*) like mac os x/i, ua).replace(/[_\s]/g, ".");
+        var safariVersion = Utils.getFirstMatch(/version\/(\d+(\.\d+)*) mobile\/\w+ safari\//i, ua);
+        if (/^18(\.|$)/.test(version) && parseInt(safariVersion, 10) >= 26) version = safariVersion;
         return {
           name: OS_MAP.iOS,
           version
@@ -35629,7 +35936,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/OpenHarmony/i],
-      describe: function describe82(ua) {
+      describe: function describe84(ua) {
         var version = Utils.getFirstMatch(/OpenHarmony\s+(\d+(\.\d+)*)/i, ua);
         return {
           name: OS_MAP.HarmonyOS,
@@ -35642,7 +35949,7 @@ var init_bowser = __esm({
         var butAndroid = parser.test(/android/i);
         return notLikeAndroid && butAndroid;
       },
-      describe: function describe83(ua) {
+      describe: function describe85(ua) {
         var version = Utils.getFirstMatch(/android[\s/-](\d+(\.\d+)*)/i, ua);
         var versionName = Utils.getAndroidVersionName(version);
         var os3 = {
@@ -35654,7 +35961,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/(web|hpw)[o0]s/i],
-      describe: function describe84(ua) {
+      describe: function describe86(ua) {
         var version = Utils.getFirstMatch(/(?:web|hpw)[o0]s\/(\d+(\.\d+)*)/i, ua);
         var os3 = {
           name: OS_MAP.WebOS
@@ -35664,7 +35971,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/blackberry|\bbb\d+/i, /rim\stablet/i],
-      describe: function describe85(ua) {
+      describe: function describe87(ua) {
         var version = Utils.getFirstMatch(/rim\stablet\sos\s(\d+(\.\d+)*)/i, ua) || Utils.getFirstMatch(/blackberry\d+\/(\d+([_\s]\d+)*)/i, ua) || Utils.getFirstMatch(/\bbb(\d+)/i, ua);
         return {
           name: OS_MAP.BlackBerry,
@@ -35673,7 +35980,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/bada/i],
-      describe: function describe86(ua) {
+      describe: function describe88(ua) {
         var version = Utils.getFirstMatch(/bada\/(\d+(\.\d+)*)/i, ua);
         return {
           name: OS_MAP.Bada,
@@ -35682,7 +35989,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/tizen/i],
-      describe: function describe87(ua) {
+      describe: function describe89(ua) {
         var version = Utils.getFirstMatch(/tizen[/\s](\d+(\.\d+)*)/i, ua);
         return {
           name: OS_MAP.Tizen,
@@ -35691,21 +35998,21 @@ var init_bowser = __esm({
       }
     }, {
       test: [/linux/i],
-      describe: function describe88() {
+      describe: function describe90() {
         return {
           name: OS_MAP.Linux
         };
       }
     }, {
       test: [/CrOS/],
-      describe: function describe89() {
+      describe: function describe91() {
         return {
           name: OS_MAP.ChromeOS
         };
       }
     }, {
       test: [/PlayStation 4/],
-      describe: function describe90(ua) {
+      describe: function describe92(ua) {
         var version = Utils.getFirstMatch(/PlayStation 4[/\s](\d+(\.\d+)*)/i, ua);
         return {
           name: OS_MAP.PlayStation4,
@@ -35715,7 +36022,7 @@ var init_bowser = __esm({
     }];
     parser_platforms_default = [{
       test: [/googlebot/i],
-      describe: function describe91() {
+      describe: function describe93() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Google"
@@ -35723,7 +36030,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/linespider/i],
-      describe: function describe92() {
+      describe: function describe94() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Line"
@@ -35731,7 +36038,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/amazonbot/i],
-      describe: function describe93() {
+      describe: function describe95() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Amazon"
@@ -35739,22 +36046,6 @@ var init_bowser = __esm({
       }
     }, {
       test: [/gptbot/i],
-      describe: function describe94() {
-        return {
-          type: PLATFORMS_MAP.bot,
-          vendor: "OpenAI"
-        };
-      }
-    }, {
-      test: [/chatgpt-user/i],
-      describe: function describe95() {
-        return {
-          type: PLATFORMS_MAP.bot,
-          vendor: "OpenAI"
-        };
-      }
-    }, {
-      test: [/oai-searchbot/i],
       describe: function describe96() {
         return {
           type: PLATFORMS_MAP.bot,
@@ -35762,8 +36053,24 @@ var init_bowser = __esm({
         };
       }
     }, {
-      test: [/baiduspider/i],
+      test: [/chatgpt-user/i],
       describe: function describe97() {
+        return {
+          type: PLATFORMS_MAP.bot,
+          vendor: "OpenAI"
+        };
+      }
+    }, {
+      test: [/oai-searchbot/i],
+      describe: function describe98() {
+        return {
+          type: PLATFORMS_MAP.bot,
+          vendor: "OpenAI"
+        };
+      }
+    }, {
+      test: [/baiduspider/i],
+      describe: function describe99() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Baidu"
@@ -35771,7 +36078,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/bingbot/i],
-      describe: function describe98() {
+      describe: function describe100() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Bing"
@@ -35779,7 +36086,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/duckduckbot/i],
-      describe: function describe99() {
+      describe: function describe101() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "DuckDuckGo"
@@ -35787,7 +36094,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/claudebot/i, /claude-web/i, /claude-user/i, /claude-searchbot/i],
-      describe: function describe100() {
+      describe: function describe102() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Anthropic"
@@ -35795,7 +36102,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/omgilibot/i, /webzio-extended/i],
-      describe: function describe101() {
+      describe: function describe103() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Webz.io"
@@ -35803,7 +36110,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/diffbot/i],
-      describe: function describe102() {
+      describe: function describe104() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Diffbot"
@@ -35811,7 +36118,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/perplexitybot/i],
-      describe: function describe103() {
+      describe: function describe105() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Perplexity AI"
@@ -35819,7 +36126,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/perplexity-user/i],
-      describe: function describe104() {
+      describe: function describe106() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Perplexity AI"
@@ -35827,7 +36134,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/youbot/i],
-      describe: function describe105() {
+      describe: function describe107() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "You.com"
@@ -35835,7 +36142,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/ia_archiver/i],
-      describe: function describe106() {
+      describe: function describe108() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Internet Archive"
@@ -35843,22 +36150,6 @@ var init_bowser = __esm({
       }
     }, {
       test: [/meta-webindexer/i],
-      describe: function describe107() {
-        return {
-          type: PLATFORMS_MAP.bot,
-          vendor: "Meta"
-        };
-      }
-    }, {
-      test: [/meta-externalads/i],
-      describe: function describe108() {
-        return {
-          type: PLATFORMS_MAP.bot,
-          vendor: "Meta"
-        };
-      }
-    }, {
-      test: [/meta-externalagent/i],
       describe: function describe109() {
         return {
           type: PLATFORMS_MAP.bot,
@@ -35866,7 +36157,7 @@ var init_bowser = __esm({
         };
       }
     }, {
-      test: [/meta-externalfetcher/i],
+      test: [/meta-externalads/i],
       describe: function describe110() {
         return {
           type: PLATFORMS_MAP.bot,
@@ -35874,7 +36165,7 @@ var init_bowser = __esm({
         };
       }
     }, {
-      test: [/facebookexternalhit/i, /facebookcatalog/i],
+      test: [/meta-externalagent/i],
       describe: function describe111() {
         return {
           type: PLATFORMS_MAP.bot,
@@ -35882,8 +36173,24 @@ var init_bowser = __esm({
         };
       }
     }, {
-      test: [/slackbot/i, /slack-imgProxy/i],
+      test: [/meta-externalfetcher/i],
       describe: function describe112() {
+        return {
+          type: PLATFORMS_MAP.bot,
+          vendor: "Meta"
+        };
+      }
+    }, {
+      test: [/facebookexternalhit/i, /facebookcatalog/i],
+      describe: function describe113() {
+        return {
+          type: PLATFORMS_MAP.bot,
+          vendor: "Meta"
+        };
+      }
+    }, {
+      test: [/slackbot/i, /slack-imgProxy/i],
+      describe: function describe114() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Slack"
@@ -35891,7 +36198,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/yahoo/i],
-      describe: function describe113() {
+      describe: function describe115() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Yahoo"
@@ -35899,7 +36206,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/yandexbot/i, /yandexmobilebot/i],
-      describe: function describe114() {
+      describe: function describe116() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Yandex"
@@ -35907,7 +36214,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/pingdom/i],
-      describe: function describe115() {
+      describe: function describe117() {
         return {
           type: PLATFORMS_MAP.bot,
           vendor: "Pingdom"
@@ -35915,7 +36222,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/huawei/i],
-      describe: function describe116(ua) {
+      describe: function describe118(ua) {
         var model = Utils.getFirstMatch(/(can-l01)/i, ua) && "Nova";
         var platform3 = {
           type: PLATFORMS_MAP.mobile,
@@ -35926,7 +36233,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/nexus\s*(?:7|8|9|10).*/i],
-      describe: function describe117() {
+      describe: function describe119() {
         return {
           type: PLATFORMS_MAP.tablet,
           vendor: "Nexus"
@@ -35934,7 +36241,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/ipad/i],
-      describe: function describe118() {
+      describe: function describe120() {
         return {
           type: PLATFORMS_MAP.tablet,
           vendor: "Apple",
@@ -35945,7 +36252,7 @@ var init_bowser = __esm({
       test: function test7(parser) {
         return Utils.isFirefoxOnIpad(parser.getUA());
       },
-      describe: function describe119() {
+      describe: function describe121() {
         return {
           type: PLATFORMS_MAP.tablet,
           vendor: "Apple",
@@ -35954,7 +36261,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/kftt build/i],
-      describe: function describe120() {
+      describe: function describe122() {
         return {
           type: PLATFORMS_MAP.tablet,
           vendor: "Amazon",
@@ -35963,7 +36270,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/silk/i],
-      describe: function describe121() {
+      describe: function describe123() {
         return {
           type: PLATFORMS_MAP.tablet,
           vendor: "Amazon"
@@ -35971,7 +36278,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/tablet(?! pc)/i],
-      describe: function describe122() {
+      describe: function describe124() {
         return {
           type: PLATFORMS_MAP.tablet
         };
@@ -35982,7 +36289,7 @@ var init_bowser = __esm({
         var likeIDevice = parser.test(/like (ipod|iphone)/i);
         return iDevice && !likeIDevice;
       },
-      describe: function describe123(ua) {
+      describe: function describe125(ua) {
         var model = Utils.getFirstMatch(/(ipod|iphone)/i, ua);
         return {
           type: PLATFORMS_MAP.mobile,
@@ -35992,7 +36299,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/nexus\s*[0-6].*/i, /galaxy nexus/i],
-      describe: function describe124() {
+      describe: function describe126() {
         return {
           type: PLATFORMS_MAP.mobile,
           vendor: "Nexus"
@@ -36000,7 +36307,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/Nokia/i],
-      describe: function describe125(ua) {
+      describe: function describe127(ua) {
         var model = Utils.getFirstMatch(/Nokia\s+([0-9]+(\.[0-9]+)?)/i, ua);
         var platform3 = {
           type: PLATFORMS_MAP.mobile,
@@ -36011,7 +36318,7 @@ var init_bowser = __esm({
       }
     }, {
       test: [/[^-]mobi/i],
-      describe: function describe126() {
+      describe: function describe128() {
         return {
           type: PLATFORMS_MAP.mobile
         };
@@ -36020,7 +36327,7 @@ var init_bowser = __esm({
       test: function test9(parser) {
         return parser.getBrowserName(true) === "blackberry";
       },
-      describe: function describe127() {
+      describe: function describe129() {
         return {
           type: PLATFORMS_MAP.mobile,
           vendor: "BlackBerry"
@@ -36030,7 +36337,7 @@ var init_bowser = __esm({
       test: function test10(parser) {
         return parser.getBrowserName(true) === "bada";
       },
-      describe: function describe128() {
+      describe: function describe130() {
         return {
           type: PLATFORMS_MAP.mobile
         };
@@ -36039,7 +36346,7 @@ var init_bowser = __esm({
       test: function test11(parser) {
         return parser.getBrowserName() === "windows phone";
       },
-      describe: function describe129() {
+      describe: function describe131() {
         return {
           type: PLATFORMS_MAP.mobile,
           vendor: "Microsoft"
@@ -36050,7 +36357,7 @@ var init_bowser = __esm({
         var osMajorVersion = Number(String(parser.getOSVersion()).split(".")[0]);
         return parser.getOSName(true) === "android" && osMajorVersion >= 3;
       },
-      describe: function describe130() {
+      describe: function describe132() {
         return {
           type: PLATFORMS_MAP.tablet
         };
@@ -36059,21 +36366,21 @@ var init_bowser = __esm({
       test: function test13(parser) {
         return parser.getOSName(true) === "android";
       },
-      describe: function describe131() {
+      describe: function describe133() {
         return {
           type: PLATFORMS_MAP.mobile
         };
       }
     }, {
       test: [/smart-?tv|smarttv/i],
-      describe: function describe132() {
+      describe: function describe134() {
         return {
           type: PLATFORMS_MAP.tv
         };
       }
     }, {
       test: [/netcast/i],
-      describe: function describe133() {
+      describe: function describe135() {
         return {
           type: PLATFORMS_MAP.tv
         };
@@ -36082,7 +36389,7 @@ var init_bowser = __esm({
       test: function test14(parser) {
         return parser.getOSName(true) === "macos";
       },
-      describe: function describe134() {
+      describe: function describe136() {
         return {
           type: PLATFORMS_MAP.desktop,
           vendor: "Apple"
@@ -36092,7 +36399,7 @@ var init_bowser = __esm({
       test: function test15(parser) {
         return parser.getOSName(true) === "windows";
       },
-      describe: function describe135() {
+      describe: function describe137() {
         return {
           type: PLATFORMS_MAP.desktop
         };
@@ -36101,36 +36408,53 @@ var init_bowser = __esm({
       test: function test16(parser) {
         return parser.getOSName(true) === "linux";
       },
-      describe: function describe136() {
+      describe: function describe138() {
         return {
           type: PLATFORMS_MAP.desktop
         };
       }
     }, {
       test: function test17(parser) {
+        return parser.getOSName(true) === "chrome os";
+      },
+      describe: function describe139() {
+        return {
+          type: PLATFORMS_MAP.desktop
+        };
+      }
+    }, {
+      test: function test18(parser) {
         return parser.getOSName(true) === "playstation 4";
       },
-      describe: function describe137() {
+      describe: function describe140() {
         return {
           type: PLATFORMS_MAP.tv
         };
       }
     }, {
-      test: function test18(parser) {
+      test: function test19(parser) {
         return parser.getOSName(true) === "roku";
       },
-      describe: function describe138() {
+      describe: function describe141() {
         return {
           type: PLATFORMS_MAP.tv
         };
       }
     }];
     parser_engines_default = [{
-      test: function test19(parser) {
+      test: function test20(parser) {
         return parser.getBrowserName(true) === "microsoft edge";
       },
-      describe: function describe139(ua) {
-        if (/\sedg\//i.test(ua)) return {
+      describe: function describe142(ua) {
+        if (/\sedgios\//i.test(ua)) {
+          var engine = {
+            name: ENGINE_MAP.WebKit
+          };
+          var _version = Utils.getFirstMatch(/webkit\/(\d+(\.?_?\d+)+)/i, ua);
+          if (_version) engine.version = _version;
+          return engine;
+        }
+        if (/\sedga?\//i.test(ua)) return {
           name: ENGINE_MAP.Blink
         };
         var version = Utils.getFirstMatch(/edge\/(\d+(\.?_?\d+)+)/i, ua);
@@ -36140,17 +36464,17 @@ var init_bowser = __esm({
         };
       }
     }, {
-      test: function test20(parser) {
+      test: function test21(parser) {
         return parser.getBrowserName(true) === "ladybird";
       },
-      describe: function describe140() {
+      describe: function describe143() {
         return {
           name: ENGINE_MAP.LibWeb
         };
       }
     }, {
       test: [/trident/i],
-      describe: function describe141(ua) {
+      describe: function describe144(ua) {
         var engine = {
           name: ENGINE_MAP.Trident
         };
@@ -36159,10 +36483,10 @@ var init_bowser = __esm({
         return engine;
       }
     }, {
-      test: function test21(parser) {
+      test: function test22(parser) {
         return parser.test(/presto/i);
       },
-      describe: function describe142(ua) {
+      describe: function describe145(ua) {
         var engine = {
           name: ENGINE_MAP.Presto
         };
@@ -36171,12 +36495,12 @@ var init_bowser = __esm({
         return engine;
       }
     }, {
-      test: function test22(parser) {
+      test: function test23(parser) {
         var isGecko = parser.test(/gecko/i);
         var likeGecko = parser.test(/like gecko/i);
         return isGecko && !likeGecko;
       },
-      describe: function describe143(ua) {
+      describe: function describe146(ua) {
         var engine = {
           name: ENGINE_MAP.Gecko
         };
@@ -36186,14 +36510,14 @@ var init_bowser = __esm({
       }
     }, {
       test: [/(apple)?webkit\/537\.36/i],
-      describe: function describe144() {
+      describe: function describe147() {
         return {
           name: ENGINE_MAP.Blink
         };
       }
     }, {
       test: [/(apple)?webkit/i],
-      describe: function describe145(ua) {
+      describe: function describe148(ua) {
         var engine = {
           name: ENGINE_MAP.WebKit
         };
@@ -36239,7 +36563,7 @@ var init_bowser = __esm({
       _proto.getUA = function getUA() {
         return this._ua;
       };
-      _proto.test = function test24(regex) {
+      _proto.test = function test25(regex) {
         return regex.test(this._ua);
       };
       _proto.parseBrowser = function parseBrowser() {
@@ -37085,7 +37409,7 @@ var init_resolveAwsSdkSigV4AConfig = __esm({
 // node_modules/@smithy/signature-v4/dist-cjs/index.js
 var require_dist_cjs2 = __commonJS({
   "node_modules/@smithy/signature-v4/dist-cjs/index.js"(exports2) {
-    var { hasOwn: hasOwn2, fromUtf8: fromUtf83, fromHex: fromHex2, toHex: toHex2, toUint8Array: toUint8Array2, writeKey: writeKey3, isArrayBuffer: isArrayBuffer3 } = (init_serde(), __toCommonJS(serde_exports));
+    var { hasOwn: hasOwn2, fromUtf8: fromUtf83, fromHex: fromHex2, toHex: toHex2, writeKey: writeKey3, toUint8Array: toUint8Array2, isArrayBuffer: isArrayBuffer3 } = (init_serde(), __toCommonJS(serde_exports));
     var { normalizeProvider: normalizeProvider3 } = (init_client2(), __toCommonJS(client_exports));
     var { escapeUri: escapeUri2, HttpRequest: HttpRequest2 } = (init_protocols(), __toCommonJS(protocols_exports));
     var HeaderFormatter = class {
@@ -37271,6 +37595,9 @@ var require_dist_cjs2 = __commonJS({
         }
         const encodedKey = escapeUri2(key);
         keys.push(encodedKey);
+        if (encodedKey === "__proto__") {
+          writeKey3(serialized);
+        }
         const value = query[key];
         if (typeof value === "string") {
           serialized[encodedKey] = `${encodedKey}=${escapeUri2(value)}`;
@@ -38101,6 +38428,7 @@ For more information, please visit: ` + STATIC_STABILITY_DOC_URL);
     var PROFILE_AWS_EC2_METADATA_V1_DISABLED = "ec2_metadata_v1_disabled";
     var X_AWS_EC2_METADATA_TOKEN2 = "x-aws-ec2-metadata-token";
     var fromInstanceMetadata = (init = {}) => staticStabilityProvider(getInstanceMetadataProvider(init), { logger: init.logger });
+    var fromInstanceMetadataSource = (init = {}) => getInstanceMetadataProvider(init);
     var getInstanceMetadataProvider = (init = {}) => {
       let disableFetchToken = false;
       const { logger: logger2, profile } = init;
@@ -38130,12 +38458,15 @@ For more information, please visit: ` + STATIC_STABILITY_DOC_URL);
           })();
           if (init.ec2MetadataV1Disabled || configValue) {
             const causes = [];
-            if (init.ec2MetadataV1Disabled)
+            if (init.ec2MetadataV1Disabled) {
               causes.push("credential provider initialization (runtime option ec2MetadataV1Disabled)");
-            if (fallbackBlockedFromProfile)
+            }
+            if (fallbackBlockedFromProfile) {
               causes.push(`config file profile (${PROFILE_AWS_EC2_METADATA_V1_DISABLED})`);
-            if (fallbackBlockedFromProcessEnv)
+            }
+            if (fallbackBlockedFromProcessEnv) {
               causes.push(`process environment variable (${AWS_EC2_METADATA_V1_DISABLED})`);
+            }
             throw new InstanceMetadataV1FallbackError(`AWS EC2 Metadata v1 fallback has been blocked by AWS SDK configuration in the following: [${causes.join(", ")}].`);
           }
         }
@@ -38223,6 +38554,7 @@ For more information, please visit: ` + STATIC_STABILITY_DOC_URL);
     exports2.Endpoint = Endpoint;
     exports2.fromContainerMetadata = fromContainerMetadata;
     exports2.fromInstanceMetadata = fromInstanceMetadata;
+    exports2.fromInstanceMetadataSource = fromInstanceMetadataSource;
     exports2.getInstanceMetadataEndpoint = getInstanceMetadataEndpoint;
     exports2.httpRequest = httpRequest;
     exports2.providerConfigFromInit = providerConfigFromInit;
@@ -39226,7 +39558,10 @@ Set AWS_CONTAINER_CREDENTIALS_FULL_URI or AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
       }
       const url2 = new URL(host);
       checkUrl(url2, options.logger);
-      const requestHandler = NodeHttpHandler.create({ connectionTimeout: options.timeout ?? 1e3 });
+      const requestHandler = NodeHttpHandler.create({
+        connectionTimeout: options.timeout ?? 1e3,
+        throwOnRequestTimeout: true
+      });
       const requestTimeout = options.timeout ?? 1e3;
       const provider = retryWrapper(async () => {
         const request2 = createGetRequest(url2);
@@ -39344,7 +39679,7 @@ var init_package = __esm({
   "node_modules/@aws-sdk/nested-clients/package.json"() {
     package_default = {
       name: "@aws-sdk/nested-clients",
-      version: "3.998.3",
+      version: "3.998.7",
       description: "Nested clients for AWS SDK packages.",
       homepage: "https://github.com/aws/aws-sdk-js-v3/tree/main/packages/nested-clients",
       license: "Apache-2.0",
@@ -39444,13 +39779,13 @@ var init_package = __esm({
         "test:watch": "yarn g:vitest watch"
       },
       dependencies: {
-        "@aws-sdk/core": "^3.981.0",
-        "@aws-sdk/signature-v4-multi-region": "^3.996.52",
-        "@aws-sdk/types": "^3.975.1",
-        "@smithy/core": "^3.40.0",
+        "@aws-sdk/core": "^3.981.4",
+        "@aws-sdk/signature-v4-multi-region": "^3.996.53",
+        "@aws-sdk/types": "^3.975.2",
+        "@smithy/core": "^3.42.0",
         "@smithy/fetch-http-handler": "^5.8.1",
         "@smithy/node-http-handler": "^4.14.2",
-        "@smithy/types": "^4.20.0",
+        "@smithy/types": "^4.21.0",
         tslib: "^2.6.2"
       },
       devDependencies: {
@@ -45266,7 +45601,7 @@ var init_STSServiceException = __esm({
 });
 
 // node_modules/@aws-sdk/nested-clients/dist-es/submodules/sts/models/errors.js
-var ExpiredTokenException2, MalformedPolicyDocumentException, PackedPolicyTooLargeException, RegionDisabledException, IDPRejectedClaimException, InvalidIdentityTokenException, IDPCommunicationErrorException;
+var ExpiredTokenException2, InvalidContextAssertionException, MalformedPolicyDocumentException, PackedPolicyTooLargeException, RegionDisabledException, IDPRejectedClaimException, InvalidIdentityTokenException, IDPCommunicationErrorException;
 var init_errors3 = __esm({
   "node_modules/@aws-sdk/nested-clients/dist-es/submodules/sts/models/errors.js"() {
     init_STSServiceException();
@@ -45281,6 +45616,19 @@ var init_errors3 = __esm({
           ...opts
         });
         Object.setPrototypeOf(this, _ExpiredTokenException.prototype);
+      }
+    };
+    InvalidContextAssertionException = class _InvalidContextAssertionException extends STSServiceException {
+      static shapeId = "com.amazonaws.sts#InvalidContextAssertionException";
+      name = "InvalidContextAssertionException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "InvalidContextAssertionException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InvalidContextAssertionException.prototype);
       }
     };
     MalformedPolicyDocumentException = class _MalformedPolicyDocumentException extends STSServiceException {
@@ -45366,7 +45714,7 @@ var init_errors3 = __esm({
 });
 
 // node_modules/@aws-sdk/nested-clients/dist-es/submodules/sts/schemas/schemas_0.js
-var _A, _AKI, _AR, _ARI, _ARR, _ARRs, _ARU, _ARWWI, _ARWWIR, _ARWWIRs, _Au, _C, _CA, _DS, _E, _EI, _ETE2, _IDPCEE, _IDPRCE, _IITE, _K, _MPDE, _MSTS, _P, _PA, _PAr, _PC, _PCLT, _PCr, _PDT, _PI, _PPS, _PPTLE, _Pr, _RA, _RDE, _RSN, _SAK, _SFWIT, _SI, _SN, _ST, _STS, _STU, _T, _TC, _TTK, _Ta, _V, _WIT, _a, _aKST, _aQE, _c3, _cTT, _e3, _hE3, _m2, _pDLT, _s3, _tLT, n03, _s_registry3, STSServiceException$, n0_registry3, ExpiredTokenException$2, IDPCommunicationErrorException$, IDPRejectedClaimException$, InvalidIdentityTokenException$, MalformedPolicyDocumentException$, PackedPolicyTooLargeException$, RegionDisabledException$, errorTypeRegistries3, accessKeySecretType, clientTokenType, AssumedRoleUser$, AssumeRoleRequest$, AssumeRoleResponse$, AssumeRoleWithWebIdentityRequest$, AssumeRoleWithWebIdentityResponse$, Credentials$, PolicyDescriptorType$, ProvidedContext$, Tag$, policyDescriptorListType, ProvidedContextsListType, tagKeyListType, tagListType, AssumeRole$, AssumeRoleWithWebIdentity$;
+var _A, _AKI, _AR, _ARI, _ARR, _ARRs, _ARU, _ARWWI, _ARWWIR, _ARWWIRs, _Au, _C, _CA, _DS, _E, _EI, _ETE2, _FPA, _I, _ICAE, _IDPCEE, _IDPRCE, _IITE, _IP, _K, _MPDE, _MSTS, _OI, _P, _PA, _PAr, _PC, _PCLT, _PCr, _PDT, _PI, _PPS, _PPTLE, _Pr, _RA, _RDE, _RSN, _S, _SAK, _SFWIT, _SI, _SN, _ST, _STS, _STU, _STu, _T, _TC, _TCr, _TIPC, _TTK, _Ta, _V, _WIT, _a, _aKST, _aQE, _c3, _cTT, _e3, _hE3, _m2, _oIIT, _oIST, _oISTT, _pDLT, _s3, _tCIPMT, _tCVT, _tLT, n03, _s_registry3, STSServiceException$, n0_registry3, ExpiredTokenException$2, IDPCommunicationErrorException$, IDPRejectedClaimException$, InvalidContextAssertionException$, InvalidIdentityTokenException$, MalformedPolicyDocumentException$, PackedPolicyTooLargeException$, RegionDisabledException$, errorTypeRegistries3, accessKeySecretType, clientTokenType, originIdentityIssuerType, originIdentitySubjectType, originIdentitySubjectTypeType, transactionContextValueType, AssumedRoleUser$, AssumeRoleRequest$, AssumeRoleResponse$, AssumeRoleWithWebIdentityRequest$, AssumeRoleWithWebIdentityResponse$, Credentials$, OriginIdentity$, PolicyDescriptorType$, ProvidedContext$, Tag$, TransactionContext$, TrustedIdentityPropagationContext$, policyDescriptorListType, ProvidedContextsListType, tagKeyListType, tagListType, transactionContextIdentityProviderMapType, AssumeRole$, AssumeRoleWithWebIdentity$;
 var init_schemas_03 = __esm({
   "node_modules/@aws-sdk/nested-clients/dist-es/submodules/sts/schemas/schemas_0.js"() {
     init_schema();
@@ -45389,12 +45737,17 @@ var init_schemas_03 = __esm({
     _E = "Expiration";
     _EI = "ExternalId";
     _ETE2 = "ExpiredTokenException";
+    _FPA = "FederatedProviderArn";
+    _I = "Issuer";
+    _ICAE = "InvalidContextAssertionException";
     _IDPCEE = "IDPCommunicationErrorException";
     _IDPRCE = "IDPRejectedClaimException";
     _IITE = "InvalidIdentityTokenException";
+    _IP = "IdentityProvider";
     _K = "Key";
     _MPDE = "MalformedPolicyDocumentException";
     _MSTS = "MinimumSessionTokenSize";
+    _OI = "OriginIdentity";
     _P = "Policy";
     _PA = "PolicyArns";
     _PAr = "ProviderArn";
@@ -45409,6 +45762,7 @@ var init_schemas_03 = __esm({
     _RA = "RoleArn";
     _RDE = "RegionDisabledException";
     _RSN = "RoleSessionName";
+    _S = "Subject";
     _SAK = "SecretAccessKey";
     _SFWIT = "SubjectFromWebIdentityToken";
     _SI = "SourceIdentity";
@@ -45416,8 +45770,11 @@ var init_schemas_03 = __esm({
     _ST = "SessionToken";
     _STS = "SessionTokenSize";
     _STU = "SessionTokenUtilization";
+    _STu = "SubjectType";
     _T = "Tags";
     _TC = "TokenCode";
+    _TCr = "TransactionContext";
+    _TIPC = "TrustedIdentityPropagationContext";
     _TTK = "TransitiveTagKeys";
     _Ta = "Tag";
     _V = "Value";
@@ -45430,8 +45787,13 @@ var init_schemas_03 = __esm({
     _e3 = "error";
     _hE3 = "httpError";
     _m2 = "message";
+    _oIIT = "originIdentityIssuerType";
+    _oIST = "originIdentitySubjectType";
+    _oISTT = "originIdentitySubjectTypeType";
     _pDLT = "policyDescriptorListType";
     _s3 = "smithy.ts.sdk.synthetic.com.amazonaws.sts";
+    _tCIPMT = "transactionContextIdentityProviderMapType";
+    _tCVT = "transactionContextValueType";
     _tLT = "tagListType";
     n03 = "com.amazonaws.sts";
     _s_registry3 = new TypeRegistry(_s3);
@@ -45465,6 +45827,15 @@ var init_schemas_03 = __esm({
       [0]
     ];
     n0_registry3.registerError(IDPRejectedClaimException$, IDPRejectedClaimException);
+    InvalidContextAssertionException$ = [
+      -3,
+      n03,
+      _ICAE,
+      { [_aQE]: [`InvalidContextAssertion`, 400], [_e3]: _c3, [_hE3]: 400 },
+      [_m2],
+      [0]
+    ];
+    n0_registry3.registerError(InvalidContextAssertionException$, InvalidContextAssertionException);
     InvalidIdentityTokenException$ = [
       -3,
       n03,
@@ -45507,6 +45878,10 @@ var init_schemas_03 = __esm({
     ];
     accessKeySecretType = [0, n03, _aKST, 8, 0];
     clientTokenType = [0, n03, _cTT, 8, 0];
+    originIdentityIssuerType = [0, n03, _oIIT, 8, 0];
+    originIdentitySubjectType = [0, n03, _oIST, 8, 0];
+    originIdentitySubjectTypeType = [0, n03, _oISTT, 8, 0];
+    transactionContextValueType = [0, n03, _tCVT, 8, 0];
     AssumedRoleUser$ = [
       3,
       n03,
@@ -45547,8 +45922,8 @@ var init_schemas_03 = __esm({
       n03,
       _ARWWIRs,
       0,
-      [_C, _SFWIT, _ARU, _PPS, _Pr, _Au, _SI, _STU, _STS],
-      [[() => Credentials$, 0], 0, () => AssumedRoleUser$, 1, 0, 0, 0, 1, 1]
+      [_C, _SFWIT, _ARU, _PPS, _Pr, _Au, _SI, _STU, _STS, _TIPC],
+      [[() => Credentials$, 0], 0, () => AssumedRoleUser$, 1, 0, 0, 0, 1, 1, [() => TrustedIdentityPropagationContext$, 0]]
     ];
     Credentials$ = [
       3,
@@ -45558,6 +45933,14 @@ var init_schemas_03 = __esm({
       [_AKI, _SAK, _ST, _E],
       [0, [() => accessKeySecretType, 0], 0, 4],
       4
+    ];
+    OriginIdentity$ = [
+      3,
+      n03,
+      _OI,
+      0,
+      [_S, _STu, _I, _FPA],
+      [[() => originIdentitySubjectType, 0], [() => originIdentitySubjectTypeType, 0], [() => originIdentityIssuerType, 0], 0]
     ];
     PolicyDescriptorType$ = [
       3,
@@ -45584,6 +45967,22 @@ var init_schemas_03 = __esm({
       [0, 0],
       2
     ];
+    TransactionContext$ = [
+      3,
+      n03,
+      _TCr,
+      0,
+      [_IP],
+      [[() => transactionContextIdentityProviderMapType, 0]]
+    ];
+    TrustedIdentityPropagationContext$ = [
+      3,
+      n03,
+      _TIPC,
+      8,
+      [_OI, _TCr],
+      [[() => OriginIdentity$, 0], [() => TransactionContext$, 0]]
+    ];
     policyDescriptorListType = [
       1,
       n03,
@@ -45605,6 +46004,20 @@ var init_schemas_03 = __esm({
       _tLT,
       0,
       () => Tag$
+    ];
+    transactionContextIdentityProviderMapType = [
+      2,
+      n03,
+      _tCIPMT,
+      0,
+      [
+        0,
+        0
+      ],
+      [
+        () => transactionContextValueType,
+        0
+      ]
     ];
     AssumeRole$ = [
       9,
@@ -46091,10 +46504,13 @@ __export(sts_exports, {
   IDPCommunicationErrorException$: () => IDPCommunicationErrorException$,
   IDPRejectedClaimException: () => IDPRejectedClaimException,
   IDPRejectedClaimException$: () => IDPRejectedClaimException$,
+  InvalidContextAssertionException: () => InvalidContextAssertionException,
+  InvalidContextAssertionException$: () => InvalidContextAssertionException$,
   InvalidIdentityTokenException: () => InvalidIdentityTokenException,
   InvalidIdentityTokenException$: () => InvalidIdentityTokenException$,
   MalformedPolicyDocumentException: () => MalformedPolicyDocumentException,
   MalformedPolicyDocumentException$: () => MalformedPolicyDocumentException$,
+  OriginIdentity$: () => OriginIdentity$,
   PackedPolicyTooLargeException: () => PackedPolicyTooLargeException,
   PackedPolicyTooLargeException$: () => PackedPolicyTooLargeException$,
   PolicyDescriptorType$: () => PolicyDescriptorType$,
@@ -46106,6 +46522,8 @@ __export(sts_exports, {
   STSServiceException: () => STSServiceException,
   STSServiceException$: () => STSServiceException$,
   Tag$: () => Tag$,
+  TransactionContext$: () => TransactionContext$,
+  TrustedIdentityPropagationContext$: () => TrustedIdentityPropagationContext$,
   __Client: () => Client,
   decorateDefaultCredentialProvider: () => decorateDefaultCredentialProvider,
   errorTypeRegistries: () => errorTypeRegistries3,
@@ -46983,6 +47401,7 @@ var init_enums2 = __esm({
       CONFLICT: "CONFLICT",
       INSUFFICIENT_PERMISSIONS: "INSUFFICIENT_PERMISSIONS",
       INVALID_REQUEST: "INVALID_REQUEST",
+      OAUTH_INVALID_CLIENT: "invalid_client",
       OAUTH_INVALID_GRANT: "invalid_grant",
       OAUTH_INVALID_REQUEST: "invalid_request",
       OAUTH_INVALID_SCOPE: "invalid_scope",
@@ -47895,7 +48314,7 @@ var require_dist_cjs16 = __commonJS({
       Region: { type: "builtInParams", name: "region" },
       UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" }
     };
-    var version = "3.1166.0";
+    var version = "3.1188.0";
     var packageInfo = {
       version
     };
@@ -50294,7 +50713,10 @@ var require_dist_cjs16 = __commonJS({
     var _CPB = "CreatePatchBaseline";
     var _CPBR = "CreatePatchBaselineRequest";
     var _CPBRr = "CreatePatchBaselineResult";
-    var _CPL = "CommandPluginList";
+    var _CPL = "CloudProviderList";
+    var _CPLo = "CommandPluginList";
+    var _CPl = "CloudProviders";
+    var _CPlo = "CloudProvider";
     var _CPo = "CommandPlugin";
     var _CRDS = "CreateResourceDataSync";
     var _CRDSR = "CreateResourceDataSyncRequest";
@@ -50618,6 +51040,7 @@ var require_dist_cjs16 = __commonJS({
     var _GAT = "GetAccessToken";
     var _GATR = "GetAccessTokenRequest";
     var _GATRe = "GetAccessTokenResponse";
+    var _GC = "GcpConfiguration";
     var _GCC = "GetCloudConnector";
     var _GCCR = "GetCloudConnectorRequest";
     var _GCCRe = "GetCloudConnectorResult";
@@ -50630,6 +51053,7 @@ var require_dist_cjs16 = __commonJS({
     var _GCSRet = "GetConnectionStatusRequest";
     var _GCSReto = "GetConnectionStatusResponse";
     var _GCSe = "GetConnectionStatus";
+    var _GCT = "GcpConfigurationTargets";
     var _GD = "GetDocument";
     var _GDPB = "GetDefaultPatchBaseline";
     var _GDPBR = "GetDefaultPatchBaselineRequest";
@@ -50673,7 +51097,7 @@ var require_dist_cjs16 = __commonJS({
     var _GOS = "GetOpsSummary";
     var _GOSR = "GetOpsSummaryRequest";
     var _GOSRe = "GetOpsSummaryResult";
-    var _GP = "GetParameter";
+    var _GP = "GcpProject";
     var _GPB = "GetPatchBaseline";
     var _GPBFPG = "GetPatchBaselineForPatchGroup";
     var _GPBFPGR = "GetPatchBaselineForPatchGroupRequest";
@@ -50686,11 +51110,13 @@ var require_dist_cjs16 = __commonJS({
     var _GPH = "GetParameterHistory";
     var _GPHR = "GetParameterHistoryRequest";
     var _GPHRe = "GetParameterHistoryResult";
+    var _GPL = "GcpProjectList";
     var _GPR = "GetParameterRequest";
     var _GPRe = "GetParameterResult";
     var _GPRet = "GetParametersRequest";
     var _GPReta = "GetParametersResult";
-    var _GPe = "GetParameters";
+    var _GPe = "GetParameter";
+    var _GPet = "GetParameters";
     var _GRP = "GetResourcePolicies";
     var _GRPR = "GetResourcePoliciesRequest";
     var _GRPRE = "GetResourcePoliciesResponseEntry";
@@ -50704,7 +51130,7 @@ var require_dist_cjs16 = __commonJS({
     var _HLLEE = "HierarchyLevelLimitExceededException";
     var _HT = "HashType";
     var _HTME = "HierarchyTypeMismatchException";
-    var _I = "Id";
+    var _I2 = "Id";
     var _IA = "InvalidActivation";
     var _IAAO = "InstanceAggregatedAssociationOverview";
     var _IAE = "InvalidAggregatorException";
@@ -50796,7 +51222,7 @@ var require_dist_cjs16 = __commonJS({
     var _IOF = "InvalidOutputFolder";
     var _IOL = "InvalidOutputLocation";
     var _IOLn = "InstallOverrideList";
-    var _IP = "InvalidParameters";
+    var _IP2 = "InvalidParameters";
     var _IPA = "IPAddress";
     var _IPAE = "InvalidPolicyAttributeException";
     var _IPAF = "IgnorePollAlarmFailure";
@@ -51050,7 +51476,7 @@ var require_dist_cjs16 = __commonJS({
     var _OFL = "OpsFilterList";
     var _OFVL = "OpsFilterValueList";
     var _OFn = "OnFailure";
-    var _OI = "OwnerInformation";
+    var _OI2 = "OwnerInformation";
     var _OIA = "OpsItemArn";
     var _OIADE = "OpsItemAccessDeniedException";
     var _OIAEE = "OpsItemAlreadyExistsException";
@@ -51080,6 +51506,7 @@ var require_dist_cjs16 = __commonJS({
     var _OISp = "OpsItemSummary";
     var _OIT = "OpsItemType";
     var _OIp = "OpsItem";
+    var _OIr = "OrganizationId";
     var _OL = "OutputLocation";
     var _OM = "OpsMetadata";
     var _OMA = "OpsMetadataArn";
@@ -51128,6 +51555,7 @@ var require_dist_cjs16 = __commonJS({
     var _PCI = "PutComplianceItems";
     var _PCIR = "PutComplianceItemsRequest";
     var _PCIRu = "PutComplianceItemsResult";
+    var _PDN = "ProjectDisplayName";
     var _PET = "PlannedEndTime";
     var _PF = "ParameterFilters";
     var _PFG = "PatchFilterGroup";
@@ -51148,6 +51576,7 @@ var require_dist_cjs16 = __commonJS({
     var _PIP = "ParameterInlinePolicy";
     var _PIR = "PutInventoryRequest";
     var _PIRu = "PutInventoryResult";
+    var _PIr = "ProjectId";
     var _PIu = "PutInventory";
     var _PL = "ParameterList";
     var _PLE = "ParameterLimitExceeded";
@@ -51208,11 +51637,13 @@ var require_dist_cjs16 = __commonJS({
     var _Pay = "Payload";
     var _Po = "Policies";
     var _Pol = "Policy";
-    var _Pr2 = "Priority";
+    var _Pr2 = "Provider";
     var _Pre = "Prefix";
+    var _Pri = "Priority";
     var _Pro = "Property";
     var _Prod = "Product";
     var _Produ = "Products";
+    var _Proj = "Projects";
     var _Prop = "Properties";
     var _Q = "Qualifier";
     var _QC = "QuotaCode";
@@ -51316,13 +51747,14 @@ var require_dist_cjs16 = __commonJS({
     var _Res = "Response";
     var _Rev = "Reviewer";
     var _Ru = "Runbook";
-    var _S = "State";
-    var _SAE = "StartAutomationExecution";
+    var _S2 = "State";
+    var _SAE = "ServiceAccountEmail";
     var _SAER = "StartAutomationExecutionRequest";
     var _SAERt = "StartAutomationExecutionResult";
     var _SAERto = "StopAutomationExecutionRequest";
     var _SAERtop = "StopAutomationExecutionResult";
-    var _SAEt = "StopAutomationExecution";
+    var _SAEt = "StartAutomationExecution";
+    var _SAEto = "StopAutomationExecution";
     var _SAK2 = "SecretAccessKey";
     var _SAO = "StartAssociationsOnce";
     var _SAOR = "StartAssociationsOnceRequest";
@@ -51342,6 +51774,8 @@ var require_dist_cjs16 = __commonJS({
     var _SCRe = "SendCommandResult";
     var _SCT = "SyncCreatedTime";
     var _SCe = "SendCommand";
+    var _SCt = "StartedCount";
+    var _SCu = "SuccessfulCount";
     var _SCy = "SyncCompliance";
     var _SD = "StatusDetails";
     var _SDO = "SchemaDeleteOption";
@@ -51414,7 +51848,7 @@ var require_dist_cjs16 = __commonJS({
     var _STi = "SignalType";
     var _STo = "SourceType";
     var _STt = "StartTime";
-    var _STu = "SubType";
+    var _STu2 = "SubType";
     var _SU = "StatusUnchanged";
     var _SUt = "StreamUrl";
     var _SV = "SchemaVersion";
@@ -51477,11 +51911,12 @@ var require_dist_cjs16 = __commonJS({
     var _TPN = "TargetParameterName";
     var _TPa = "TaskParameters";
     var _TPar = "TargetPreview";
-    var _TS = "TimeoutSeconds";
+    var _TS = "TargetsSummary";
     var _TSLEE = "TotalSizeLimitExceededException";
     var _TSR = "TerminateSessionRequest";
     var _TSRe = "TerminateSessionResponse";
     var _TSe = "TerminateSession";
+    var _TSi = "TimeoutSeconds";
     var _TSo = "TotalSteps";
     var _TT = "TargetType";
     var _TTa = "TaskType";
@@ -51578,6 +52013,7 @@ var require_dist_cjs16 = __commonJS({
     var _WETI = "WindowExecutionTaskIdentities";
     var _WETII = "WindowExecutionTaskInvocationIdentities";
     var _WI = "WindowId";
+    var _WIPP = "WorkloadIdentityPoolProvider";
     var _WIi = "WindowIdentities";
     var _WM = "WarningMessage";
     var _WTI = "WindowTargetId";
@@ -52196,7 +52632,7 @@ var require_dist_cjs16 = __commonJS({
     var InvalidParameters$ = [
       -3,
       n05,
-      _IP,
+      _IP2,
       { [_aQE2]: [`InvalidParameters`, 400], [_e5]: _c5 },
       [_M],
       [0]
@@ -52872,7 +53308,7 @@ var require_dist_cjs16 = __commonJS({
     var MaintenanceWindowLambdaPayload = [0, n05, _MWLP, 8, 21];
     var MaintenanceWindowStepFunctionsInput = [0, n05, _MWSFI, 8, 0];
     var MaintenanceWindowTaskParameterValue = [0, n05, _MWTPV, 8, 0];
-    var OwnerInformation = [0, n05, _OI, 8, 0];
+    var OwnerInformation = [0, n05, _OI2, 8, 0];
     var PatchSourceConfiguration = [0, n05, _PSC, 8, 0];
     var PSParameterValue = [0, n05, _PSPV, 8, 0];
     var SessionTokenType2 = [0, n05, _STT2, 8, 0];
@@ -52932,7 +53368,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _ASIl,
       0,
-      [_N, _S],
+      [_N, _S2],
       [0, 0],
       2
     ];
@@ -53066,8 +53502,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _AEu,
       0,
-      [_AEI, _DN, _DV, _EST, _EET, _AES, _SEt, _SET, _P2, _Ou, _FM, _WM, _Mo, _PAEI, _EB, _CSN, _CA2, _TPN, _Ta2, _TM, _RTes, _MC, _ME, _Tar, _TL, _PC2, _AC, _TA, _TLURL, _ASu, _STc, _R, _OII, _AIs, _CRN, _Var],
-      [0, 0, 0, 4, 4, 0, () => StepExecutionList, 2, [2, n05, _APM, 0, 0, 64 | 0], [2, n05, _APM, 0, 0, 64 | 0], 0, 0, 0, 0, 0, 0, 0, 0, () => Targets, [1, n05, _TM, 0, [2, n05, _TMa, 0, 0, 64 | 0]], () => ResolvedTargets$, 0, 0, 0, () => TargetLocations, () => ProgressCounters$, () => AlarmConfiguration$, () => AlarmStateInformationList, 0, 0, 4, () => Runbooks, 0, 0, 0, [2, n05, _APM, 0, 0, 64 | 0]]
+      [_AEI, _DN, _DV, _EST, _EET, _AES, _SEt, _SET, _P2, _Ou, _FM, _WM, _Mo, _PAEI, _EB, _CSN, _CA2, _TPN, _Ta2, _TM, _RTes, _MC, _ME, _Tar, _TL, _PC2, _AC, _TA, _TLURL, _ASu, _STc, _R, _OII, _AIs, _CRN, _Var, _TS],
+      [0, 0, 0, 4, 4, 0, () => StepExecutionList, 2, [2, n05, _APM, 0, 0, 64 | 0], [2, n05, _APM, 0, 0, 64 | 0], 0, 0, 0, 0, 0, 0, 0, 0, () => Targets, [1, n05, _TM, 0, [2, n05, _TMa, 0, 0, 64 | 0]], () => ResolvedTargets$, 0, 0, 0, () => TargetLocations, () => ProgressCounters$, () => AlarmConfiguration$, () => AlarmStateInformationList, 0, 0, 4, () => Runbooks, 0, 0, 0, [2, n05, _APM, 0, 0, 64 | 0], () => TargetsSummary$]
     ];
     var AutomationExecutionFilter$ = [
       3,
@@ -53116,7 +53552,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _ASz,
       0,
-      [_I, _DNi],
+      [_I2, _DNi],
       [0, 0],
       1
     ];
@@ -53175,8 +53611,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CCS,
       0,
-      [_CCI, _DNi, _D, _RA2, _CAr, _UA],
-      [0, 0, 0, 0, 4, 4]
+      [_CCI, _DNi, _D, _RA2, _CAr, _UA, _Pr2, _CCA],
+      [0, 0, 0, 0, 4, 4, 0, 0]
     ];
     var CloudWatchOutputConfig$ = [
       3,
@@ -53191,7 +53627,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _C2,
       0,
-      [_CI, _DN, _DV, _Co, _EA, _P2, _IIn, _Ta2, _RDT, _St, _SD, _OSR, _OSBN, _OSKP, _MC, _ME, _TC2, _CC, _EC, _DTOC, _SR, _NC, _CWOC, _TS, _AC, _TA],
+      [_CI, _DN, _DV, _Co, _EA, _P2, _IIn, _Ta2, _RDT, _St, _SD, _OSR, _OSBN, _OSKP, _MC, _ME, _TC2, _CC, _EC, _DTOC, _SR, _NC, _CWOC, _TSi, _AC, _TA],
       [0, 0, 0, 0, 4, [() => _Parameters, 0], 64 | 0, () => Targets, 4, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, () => NotificationConfig$, () => CloudWatchOutputConfig$, 1, () => AlarmConfiguration$, () => AlarmStateInformationList]
     ];
     var CommandFilter$ = [
@@ -53233,7 +53669,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CIom,
       0,
-      [_CTo, _RTe, _RI, _I, _Ti, _St, _Se, _ES, _De],
+      [_CTo, _RTe, _RI, _I2, _Ti, _St, _Se, _ES, _De],
       [0, 0, 0, 0, 0, 0, 0, () => ComplianceExecutionSummary$, 128 | 0]
     ];
     var ComplianceItemEntry$ = [
@@ -53241,7 +53677,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CIE,
       0,
-      [_Se, _St, _I, _Ti, _De],
+      [_Se, _St, _I2, _Ti, _De],
       [0, 0, 0, 0, 128 | 0],
       2
     ];
@@ -53334,9 +53770,9 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CCCR,
       0,
-      [_DNi, _RA2, _Con, _CCA, _D, _T2],
+      [_DNi, _RA2, _Con, _D, _CCA, _T2],
       [0, 0, () => CloudConnectorConfiguration$, 0, 0, () => TagList],
-      4
+      3
     ];
     var CreateCloudConnectorResult$ = [
       3,
@@ -53351,8 +53787,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CDR,
       0,
-      [_Cont, _N, _Req, _At, _DNi, _VN, _DT, _DF, _TT, _T2],
-      [0, 0, () => DocumentRequiresList, () => AttachmentsSourceList, 0, 0, 0, 0, 0, () => TagList],
+      [_Cont, _N, _Req, _At, _DNi, _VN, _DT, _DF, _TT, _T2, _CPl],
+      [0, 0, () => DocumentRequiresList, () => AttachmentsSourceList, 0, 0, 0, 0, 0, () => TagList, [() => CloudProviderList, 0]],
       2
     ];
     var CreateDocumentResult$ = [
@@ -53385,7 +53821,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _COIR,
       0,
-      [_D, _Sou, _Ti, _OIT, _OD, _No, _Pr2, _ROI, _T2, _Ca, _Se, _AST, _AETc, _PST, _PET, _AIc],
+      [_D, _Sou, _Ti, _OIT, _OD, _No, _Pri, _ROI, _T2, _Ca, _Se, _AST, _AETc, _PST, _PET, _AIc],
       [0, 0, 0, 0, () => OpsItemOperationalData, () => OpsItemNotifications, 1, () => RelatedOpsItems, () => TagList, 0, 0, 4, 4, 4, 4, 0],
       3
     ];
@@ -53623,7 +54059,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DPRele,
       0,
-      [_DP, _IP],
+      [_DP, _IP2],
       [64 | 0, 64 | 0]
     ];
     var DeletePatchBaselineRequest$ = [
@@ -54305,7 +54741,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DSR,
       0,
-      [_S, _MR, _NT, _Fi],
+      [_S2, _MR, _NT, _Fi],
       [0, 1, 0, () => SessionFilterList],
       1
     ];
@@ -54347,8 +54783,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DD,
       0,
-      [_Sha, _H, _HT, _N, _DNi, _VN, _Ow, _CD, _St, _SI2, _DV, _D, _P2, _PTl, _DT, _SV, _LV, _DVe, _DF, _TT, _T2, _AItt, _Req, _Au2, _RIe, _AVp, _PRV, _RS, _Ca, _CEa],
-      [0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, [() => DocumentParameterList, 0], [() => PlatformTypeList, 0], 0, 0, 0, 0, 0, 0, () => TagList, [() => AttachmentInformationList, 0], () => DocumentRequiresList, 0, [() => ReviewInformationList, 0], 0, 0, 0, 64 | 0, 64 | 0]
+      [_Sha, _H, _HT, _N, _DNi, _VN, _Ow, _CD, _St, _SI2, _DV, _D, _P2, _PTl, _DT, _SV, _LV, _DVe, _DF, _TT, _T2, _AItt, _Req, _Au2, _RIe, _AVp, _PRV, _RS, _Ca, _CEa, _CPl],
+      [0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, [() => DocumentParameterList, 0], [() => PlatformTypeList, 0], 0, 0, 0, 0, 0, 0, () => TagList, [() => AttachmentInformationList, 0], () => DocumentRequiresList, 0, [() => ReviewInformationList, 0], 0, 0, 0, 64 | 0, 64 | 0, [() => CloudProviderList, 0]]
     ];
     var DocumentFilter$ = [
       3,
@@ -54364,8 +54800,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DIo,
       0,
-      [_N, _CD, _DNi, _Ow, _VN, _PTl, _DV, _DT, _SV, _DF, _TT, _T2, _Req, _RS, _Au2],
-      [0, 4, 0, 0, 0, [() => PlatformTypeList, 0], 0, 0, 0, 0, 0, () => TagList, () => DocumentRequiresList, 0, 0]
+      [_N, _CD, _DNi, _Ow, _VN, _PTl, _DV, _DT, _SV, _DF, _TT, _T2, _Req, _RS, _Au2, _CPl],
+      [0, 4, 0, 0, 0, [() => PlatformTypeList, 0], 0, 0, 0, 0, 0, () => TagList, () => DocumentRequiresList, 0, 0, [() => CloudProviderList, 0]]
     ];
     var DocumentKeyValuesFilter$ = [
       3,
@@ -54430,8 +54866,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DVI,
       0,
-      [_N, _DNi, _DV, _VN, _CD, _IDVs, _DF, _St, _SI2, _RS],
-      [0, 0, 0, 0, 4, 2, 0, 0, 0, 0]
+      [_N, _DNi, _DV, _VN, _CD, _IDVs, _DF, _St, _SI2, _RS, _CPl],
+      [0, 0, 0, 0, 4, 2, 0, 0, 0, 0, [() => CloudProviderList, 0]]
     ];
     var EffectivePatch$ = [
       3,
@@ -54456,6 +54892,24 @@ var require_dist_cjs16 = __commonJS({
       0,
       [_FS, _FT, _De],
       [0, 0, [2, n05, _APM, 0, 0, 64 | 0]]
+    ];
+    var GcpConfiguration$ = [
+      3,
+      n05,
+      _GC,
+      0,
+      [_WIPP, _SAE, _OIr, _Ta2],
+      [0, 0, 0, () => GcpConfigurationTargets$],
+      2
+    ];
+    var GcpProject$ = [
+      3,
+      n05,
+      _GP,
+      0,
+      [_PIr, _PDN],
+      [0, 0],
+      1
     ];
     var GetAccessTokenRequest$ = [
       3,
@@ -54505,7 +54959,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GCSRe,
       0,
-      [_S, _ATt, _NTT],
+      [_S2, _ATt, _NTT],
       [0, 0, 0]
     ];
     var GetCloudConnectorRequest$ = [
@@ -54647,7 +55101,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GISR,
       0,
-      [_TN, _NT, _MR, _Agg, _STu],
+      [_TN, _NT, _MR, _Agg, _STu2],
       [0, 0, 1, 2, 2]
     ];
     var GetInventorySchemaResult$ = [
@@ -54689,7 +55143,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GMWETIRe,
       0,
-      [_WEI, _TEI, _IInv, _EI2, _TTa, _P2, _St, _SD, _STt, _ETn, _OI, _WTI],
+      [_WEI, _TEI, _IInv, _EI2, _TTa, _P2, _St, _SD, _STt, _ETn, _OI2, _WTI],
       [0, 0, 0, 0, 0, [() => MaintenanceWindowExecutionTaskInvocationParameters, 0], 0, 0, 4, 4, [() => OwnerInformation, 0], 0]
     ];
     var GetMaintenanceWindowExecutionTaskRequest$ = [
@@ -54706,7 +55160,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GMWETRe,
       0,
-      [_WEI, _TEI, _TAa, _SR, _Ty, _TPa, _Pr2, _MC, _ME, _St, _SD, _STt, _ETn, _AC, _TA],
+      [_WEI, _TEI, _TAa, _SR, _Ty, _TPa, _Pri, _MC, _ME, _St, _SD, _STt, _ETn, _AC, _TA],
       [0, 0, 0, 0, 0, [() => MaintenanceWindowTaskParametersList, 0], 1, 0, 0, 0, 0, 4, 4, () => AlarmConfiguration$, () => AlarmStateInformationList]
     ];
     var GetMaintenanceWindowRequest$ = [
@@ -54740,7 +55194,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GMWTRe,
       0,
-      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TTa, _TPa, _TIP, _Pr2, _MC, _ME, _LI, _N, _D, _CB, _AC],
+      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TTa, _TPa, _TIP, _Pri, _MC, _ME, _LI, _N, _D, _CB, _AC],
       [0, 0, () => Targets, 0, 0, 0, [() => MaintenanceWindowTaskParameters, 0], [() => MaintenanceWindowTaskInvocationParameters$, 0], 1, 0, 0, () => LoggingInfo$, 0, [() => MaintenanceWindowDescription, 0], 0, () => AlarmConfiguration$]
     ];
     var GetOpsItemRequest$ = [
@@ -54858,7 +55312,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _GPReta,
       0,
-      [_P2, _IP],
+      [_P2, _IP2],
       [[() => ParameterList, 0], 64 | 0]
     ];
     var GetPatchBaselineForPatchGroupRequest$ = [
@@ -55016,7 +55470,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _IPSn,
       0,
-      [_II, _PG, _BI, _OST, _OET, _Op, _SIn, _IOLn, _OI, _IC, _IOC, _IPRC, _IRC, _MCi, _FC, _UNAC, _NAC, _ASUC, _LNRIOT, _ROe, _CNCC, _SNCC, _ONCC],
+      [_II, _PG, _BI, _OST, _OET, _Op, _SIn, _IOLn, _OI2, _IC, _IOC, _IPRC, _IRC, _MCi, _FC, _UNAC, _NAC, _ASUC, _LNRIOT, _ROe, _CNCC, _SNCC, _ONCC],
       [0, 0, 0, 4, 4, 0, 0, 0, [() => OwnerInformation, 0], 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 0, 1, 1, 1],
       6
     ];
@@ -55137,7 +55591,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _IRE3,
       0,
-      [_I, _Dat],
+      [_I2, _Dat],
       [0, () => InventoryResultItemMap]
     ];
     var InventoryResultItem$ = [
@@ -55327,7 +55781,7 @@ var require_dist_cjs16 = __commonJS({
       _LDVRi,
       0,
       [_DVo, _NT],
-      [() => DocumentVersionList, 0]
+      [[() => DocumentVersionList, 0], 0]
     ];
     var ListInventoryEntriesRequest$ = [
       3,
@@ -55514,7 +55968,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _MWETII,
       0,
-      [_WEI, _TEI, _IInv, _EI2, _TTa, _P2, _St, _SD, _STt, _ETn, _OI, _WTI],
+      [_WEI, _TEI, _IInv, _EI2, _TTa, _P2, _St, _SD, _STt, _ETn, _OI2, _WTI],
       [0, 0, 0, 0, 0, [() => MaintenanceWindowExecutionTaskInvocationParameters, 0], 0, 0, 4, 4, [() => OwnerInformation, 0], 0]
     ];
     var MaintenanceWindowFilter$ = [
@@ -55554,7 +56008,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _MWRCP,
       0,
-      [_Co, _CWOC, _DH, _DHT, _DV, _NC, _OSBN, _OSKP, _P2, _SRA, _TS],
+      [_Co, _CWOC, _DH, _DHT, _DV, _NC, _OSBN, _OSKP, _P2, _SRA, _TSi],
       [0, () => CloudWatchOutputConfig$, 0, 0, 0, () => NotificationConfig$, 0, 0, [() => _Parameters, 0], 0, 1]
     ];
     var MaintenanceWindowStepFunctionsParameters$ = [
@@ -55570,7 +56024,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _MWT,
       0,
-      [_WI, _WTI, _RTe, _Ta2, _OI, _N, _D],
+      [_WI, _WTI, _RTe, _Ta2, _OI2, _N, _D],
       [0, 0, 0, () => Targets, [() => OwnerInformation, 0], 0, [() => MaintenanceWindowDescription, 0]]
     ];
     var MaintenanceWindowTask$ = [
@@ -55578,7 +56032,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _MWTa,
       0,
-      [_WI, _WTIi, _TAa, _Ty, _Ta2, _TPa, _Pr2, _LI, _SRA, _MC, _ME, _N, _D, _CB, _AC],
+      [_WI, _WTIi, _TAa, _Ty, _Ta2, _TPa, _Pri, _LI, _SRA, _MC, _ME, _N, _D, _CB, _AC],
       [0, 0, 0, 0, () => Targets, [() => MaintenanceWindowTaskParameters, 0], 1, () => LoggingInfo$, 0, 0, 0, 0, [() => MaintenanceWindowDescription, 0], 0, () => AlarmConfiguration$]
     ];
     var MaintenanceWindowTaskInvocationParameters$ = [
@@ -55627,7 +56081,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _Node,
       0,
-      [_CTa, _I, _Ow, _Reg, _NTo],
+      [_CTa, _I2, _Ow, _Reg, _NTo],
       [4, 0, () => NodeOwnerInfo$, 0, [() => NodeType$, 0]]
     ];
     var NodeAggregator$ = [
@@ -55685,7 +56139,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _OE,
       0,
-      [_I, _Dat],
+      [_I2, _Dat],
       [0, () => OpsEntityItemMap]
     ];
     var OpsEntityItem$ = [
@@ -55710,7 +56164,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _OIp,
       0,
-      [_CBr, _OIT, _CT2, _D, _LMB, _LMT, _No, _Pr2, _ROI, _St, _OII, _Ve, _Ti, _Sou, _OD, _Ca, _Se, _AST, _AETc, _PST, _PET, _OIA],
+      [_CBr, _OIT, _CT2, _D, _LMB, _LMT, _No, _Pri, _ROI, _St, _OII, _Ve, _Ti, _Sou, _OD, _Ca, _Se, _AST, _AETc, _PST, _PET, _OIA],
       [0, 0, 4, 0, 0, 4, () => OpsItemNotifications, 1, () => RelatedOpsItems, 0, 0, 0, 0, 0, () => OpsItemOperationalData, 0, 0, 4, 4, 4, 4, 0]
     ];
     var OpsItemDataValue$ = [
@@ -55785,7 +56239,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _OISp,
       0,
-      [_CBr, _CT2, _LMB, _LMT, _Pr2, _Sou, _St, _OII, _Ti, _OD, _Ca, _Se, _OIT, _AST, _AETc, _PST, _PET],
+      [_CBr, _CT2, _LMB, _LMT, _Pri, _Sou, _St, _OII, _Ti, _OD, _Ca, _Se, _OIT, _AST, _AETc, _PST, _PET],
       [0, 4, 0, 4, 1, 0, 0, 0, 0, () => OpsItemOperationalData, 0, 0, 0, 4, 4, 4, 4]
     ];
     var OpsMetadata$ = [
@@ -55885,7 +56339,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _Pat,
       0,
-      [_I, _RDe, _Ti, _D, _CU, _Ven, _PFr, _Prod, _Cl, _MSs, _KNb, _MN, _Lan, _AIdv, _BIu, _CVEI, _N, _Ep, _Ve, _Rel, _Arc, _Se, _Rep],
+      [_I2, _RDe, _Ti, _D, _CU, _Ven, _PFr, _Prod, _Cl, _MSs, _KNb, _MN, _Lan, _AIdv, _BIu, _CVEI, _N, _Ep, _Ve, _Rel, _Arc, _Se, _Rep],
       [0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64 | 0, 64 | 0, 64 | 0, 0, 1, 0, 0, 0, 0, 0]
     ];
     var PatchBaselineIdentity$ = [
@@ -55901,7 +56355,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _PCD,
       0,
-      [_Ti, _KBI, _Cl, _Se, _S, _ITnst, _CVEI],
+      [_Ti, _KBI, _Cl, _Se, _S2, _ITnst, _CVEI],
       [0, 0, 0, 0, 0, 4, 0],
       6
     ];
@@ -56106,7 +56560,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _RTWMWR,
       0,
-      [_WI, _RTe, _Ta2, _OI, _N, _D, _CTl],
+      [_WI, _RTe, _Ta2, _OI2, _N, _D, _CTl],
       [0, 0, () => Targets, [() => OwnerInformation, 0], 0, [() => MaintenanceWindowDescription, 0], [0, 4]],
       3
     ];
@@ -56123,7 +56577,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _RTWMWReg,
       0,
-      [_WI, _TAa, _TTa, _Ta2, _SRA, _TPa, _TIP, _Pr2, _MC, _ME, _LI, _N, _D, _CTl, _CB, _AC],
+      [_WI, _TAa, _TTa, _Ta2, _SRA, _TPa, _TIP, _Pri, _MC, _ME, _LI, _N, _D, _CTl, _CB, _AC],
       [0, 0, 0, () => Targets, 0, [() => MaintenanceWindowTaskParameters, 0], [() => MaintenanceWindowTaskInvocationParameters$, 0], 1, 0, 0, () => LoggingInfo$, 0, [() => MaintenanceWindowDescription, 0], [0, 4], 0, () => AlarmConfiguration$],
       3
     ];
@@ -56259,7 +56713,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _RDSSWS,
       0,
-      [_STo, _AOS, _SRou, _IFR, _S, _EAODS],
+      [_STo, _AOS, _SRou, _IFR, _S2, _EAODS],
       [0, () => ResourceDataSyncAwsOrganizationsSource$, 64 | 0, 2, 0, 2]
     ];
     var ResultAttribute$ = [
@@ -56351,7 +56805,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _SCR,
       0,
-      [_DN, _IIn, _Ta2, _DV, _DH, _DHT, _TS, _Co, _P2, _OSR, _OSBN, _OSKP, _MC, _ME, _SRA, _NC, _CWOC, _AC],
+      [_DN, _IIn, _Ta2, _DV, _DH, _DHT, _TSi, _Co, _P2, _OSR, _OSBN, _OSKP, _MC, _ME, _SRA, _NC, _CWOC, _AC],
       [0, 64 | 0, () => Targets, 0, 0, 0, 1, 0, [() => _Parameters, 0], 0, 0, 0, 0, 0, 0, () => NotificationConfig$, () => CloudWatchOutputConfig$, () => AlarmConfiguration$],
       1
     ];
@@ -56511,7 +56965,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _SEte,
       0,
-      [_SNt, _Ac, _TS, _OFn, _MA, _EST, _EET, _SSt, _RCes, _Inpu, _Ou, _Res, _FM, _WM, _FD, _SEI, _OP, _IE, _NS, _ICs, _VNS, _Ta2, _TLar, _TA, _PSD],
+      [_SNt, _Ac, _TSi, _OFn, _MA, _EST, _EET, _SSt, _RCes, _Inpu, _Ou, _Res, _FM, _WM, _FD, _SEI, _OP, _IE, _NS, _ICs, _VNS, _Ta2, _TLar, _TA, _PSD],
       [0, 0, 1, 0, 1, 4, 4, 0, 0, 128 | 0, [2, n05, _APM, 0, 0, 64 | 0], 0, 0, 0, () => FailureDetails$, 0, [2, n05, _APM, 0, 0, 64 | 0], 2, 0, 2, 64 | 0, () => Targets, () => TargetLocation$, () => AlarmStateInformationList, () => ParentStepDetails$]
     ];
     var StepExecutionFilter$ = [
@@ -56572,6 +57026,14 @@ var require_dist_cjs16 = __commonJS({
       0,
       [_Cou, _TT],
       [1, 0]
+    ];
+    var TargetsSummary$ = [
+      3,
+      n05,
+      _TS,
+      0,
+      [_TCo, _SCt, _CC, _SCu, _FC],
+      [1, 1, 1, 1, 1]
     ];
     var TerminateSessionRequest$ = [
       3,
@@ -56697,8 +57159,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UDR,
       0,
-      [_Cont, _N, _At, _DNi, _VN, _DV, _DF, _TT],
-      [0, 0, () => AttachmentsSourceList, 0, 0, 0, 0, 0],
+      [_Cont, _N, _At, _DNi, _VN, _DV, _DF, _TT, _CPl],
+      [0, 0, () => AttachmentsSourceList, 0, 0, 0, 0, 0, [() => CloudProviderList, 0]],
       2
     ];
     var UpdateDocumentResult$ = [
@@ -56731,7 +57193,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UMWTR,
       0,
-      [_WI, _WTI, _Ta2, _OI, _N, _D, _Repl],
+      [_WI, _WTI, _Ta2, _OI2, _N, _D, _Repl],
       [0, 0, () => Targets, [() => OwnerInformation, 0], 0, [() => MaintenanceWindowDescription, 0], 2],
       2
     ];
@@ -56740,7 +57202,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UMWTRp,
       0,
-      [_WI, _WTI, _Ta2, _OI, _N, _D],
+      [_WI, _WTI, _Ta2, _OI2, _N, _D],
       [0, 0, () => Targets, [() => OwnerInformation, 0], 0, [() => MaintenanceWindowDescription, 0]]
     ];
     var UpdateMaintenanceWindowTaskRequest$ = [
@@ -56748,7 +57210,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UMWTRpd,
       0,
-      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TPa, _TIP, _Pr2, _MC, _ME, _LI, _N, _D, _Repl, _CB, _AC],
+      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TPa, _TIP, _Pri, _MC, _ME, _LI, _N, _D, _Repl, _CB, _AC],
       [0, 0, () => Targets, 0, 0, [() => MaintenanceWindowTaskParameters, 0], [() => MaintenanceWindowTaskInvocationParameters$, 0], 1, 0, 0, () => LoggingInfo$, 0, [() => MaintenanceWindowDescription, 0], 2, 0, () => AlarmConfiguration$],
       2
     ];
@@ -56757,7 +57219,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UMWTRpda,
       0,
-      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TPa, _TIP, _Pr2, _MC, _ME, _LI, _N, _D, _CB, _AC],
+      [_WI, _WTIi, _Ta2, _TAa, _SRA, _TPa, _TIP, _Pri, _MC, _ME, _LI, _N, _D, _CB, _AC],
       [0, 0, () => Targets, 0, 0, [() => MaintenanceWindowTaskParameters, 0], [() => MaintenanceWindowTaskInvocationParameters$, 0], 1, 0, 0, () => LoggingInfo$, 0, [() => MaintenanceWindowDescription, 0], 0, () => AlarmConfiguration$]
     ];
     var UpdateManagedInstanceRoleRequest$ = [
@@ -56782,7 +57244,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _UOIR,
       0,
-      [_OII, _D, _OD, _ODTD, _No, _Pr2, _ROI, _St, _Ti, _Ca, _Se, _AST, _AETc, _PST, _PET, _OIA],
+      [_OII, _D, _OD, _ODTD, _No, _Pri, _ROI, _St, _Ti, _Ca, _Se, _AST, _AETc, _PST, _PET, _OIA],
       [0, 0, () => OpsItemOperationalData, 64 | 0, () => OpsItemNotifications, 1, () => RelatedOpsItems, 0, 0, 0, 0, 4, 4, 4, 4, 0],
       1
     ];
@@ -56892,7 +57354,7 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _VFS,
       0,
-      [_Ty, _I],
+      [_Ty, _I2],
       [0, 0]
     ];
     var AccountIdList = [
@@ -57085,6 +57547,16 @@ var require_dist_cjs16 = __commonJS({
       0,
       () => CloudConnectorSummary$
     ];
+    var CloudProviderList = [
+      1,
+      n05,
+      _CPL,
+      0,
+      [
+        0,
+        { [_xN]: _CPlo }
+      ]
+    ];
     var CommandFilterList = [
       1,
       n05,
@@ -57112,7 +57584,7 @@ var require_dist_cjs16 = __commonJS({
     var CommandPluginList = [
       1,
       n05,
-      _CPL,
+      _CPLo,
       0,
       () => CommandPlugin$
     ];
@@ -57243,7 +57715,10 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _DVL,
       0,
-      () => DocumentVersionInfo$
+      [
+        () => DocumentVersionInfo$,
+        0
+      ]
     ];
     var EffectivePatchList = [
       1,
@@ -57261,6 +57736,13 @@ var require_dist_cjs16 = __commonJS({
         () => FailedCreateAssociation$,
         { [_xN]: _FCAE }
       ]
+    ];
+    var GcpProjectList = [
+      1,
+      n05,
+      _GPL,
+      0,
+      () => GcpProject$
     ];
     var GetResourcePoliciesResponseEntries = [
       1,
@@ -58036,8 +58518,8 @@ var require_dist_cjs16 = __commonJS({
       n05,
       _CCC,
       0,
-      [_ACz],
-      [() => AzureConfiguration$]
+      [_ACz, _GC],
+      [() => AzureConfiguration$, () => GcpConfiguration$]
     ];
     var ConfigurationTargets$ = [
       4,
@@ -58062,6 +58544,14 @@ var require_dist_cjs16 = __commonJS({
       0,
       [_Aut],
       [() => AutomationExecutionPreview$]
+    ];
+    var GcpConfigurationTargets$ = [
+      4,
+      n05,
+      _GCT,
+      0,
+      [_Proj],
+      [() => GcpProjectList]
     ];
     var NodeType$ = [
       4,
@@ -58762,7 +59252,7 @@ var require_dist_cjs16 = __commonJS({
     var GetParameter$ = [
       9,
       n05,
-      _GP,
+      _GPe,
       0,
       () => GetParameterRequest$,
       () => GetParameterResult$
@@ -58778,7 +59268,7 @@ var require_dist_cjs16 = __commonJS({
     var GetParameters$ = [
       9,
       n05,
-      _GPe,
+      _GPet,
       0,
       () => GetParametersRequest$,
       () => GetParametersResult$
@@ -59122,7 +59612,7 @@ var require_dist_cjs16 = __commonJS({
     var StartAutomationExecution$ = [
       9,
       n05,
-      _SAE,
+      _SAEt,
       0,
       () => StartAutomationExecutionRequest$,
       () => StartAutomationExecutionResult$
@@ -59154,7 +59644,7 @@ var require_dist_cjs16 = __commonJS({
     var StopAutomationExecution$ = [
       9,
       n05,
-      _SAEt,
+      _SAEto,
       0,
       () => StopAutomationExecutionRequest$,
       () => StopAutomationExecutionResult$
@@ -60170,6 +60660,11 @@ var require_dist_cjs16 = __commonJS({
       S3FileUrl: "S3FileUrl",
       SourceUrl: "SourceUrl"
     };
+    var CloudProvider = {
+      AWS: "AWS",
+      AZURE: "Azure",
+      GCP: "GCP"
+    };
     var DocumentFormat = {
       JSON: "JSON",
       TEXT: "TEXT",
@@ -60399,7 +60894,8 @@ var require_dist_cjs16 = __commonJS({
       AWS_EC2_INSTANCE: "AWS::EC2::Instance",
       AWS_IOT_THING: "AWS::IoT::Thing",
       AWS_SSM_MANAGEDINSTANCE: "AWS::SSM::ManagedInstance",
-      AZURE_INSTANCE: "Microsoft.Compute/virtualMachines"
+      AZURE_INSTANCE: "Microsoft.Compute/virtualMachines",
+      GCP_INSTANCE: "compute.googleapis.com/Instance"
     };
     var PatchComplianceDataState = {
       AvailableSecurityUpdate: "AVAILABLE_SECURITY_UPDATE",
@@ -60662,8 +61158,14 @@ var require_dist_cjs16 = __commonJS({
       Status: "AssociationStatusName"
     };
     var CloudConnectorFilterKey = {
+      OrganizationId: "OrganizationId",
+      ProjectId: "ProjectId",
       SubscriptionId: "SubscriptionId",
       TenantId: "TenantId"
+    };
+    var Provider = {
+      AZURE: "Azure",
+      GCP: "GCP"
     };
     var CommandFilterKey = {
       DOCUMENT_NAME: "DocumentName",
@@ -60818,7 +61320,9 @@ var require_dist_cjs16 = __commonJS({
       OUTBOUND_WEB_IDENTITY_FEDERATION_DISABLED: "OutboundWebIdentityFederationDisabled",
       PROVIDER_CREDENTIAL_CREATION_FAILED: "ProviderCredentialCreationFailed",
       SUBSCRIPTION_ACCESSIBLE: "SubscriptionAccessible",
+      TARGET_API_DISABLED: "TargetApiDisabled",
       TARGET_INACCESSIBLE: "TargetInaccessible",
+      TARGET_MISSING_PERMISSIONS: "TargetMissingPermissions",
       TARGET_STATE_WARNING: "TargetStateWarning",
       TARGET_UNUSABLE: "TargetUnusable",
       TENANT_SUMMARY: "TenantSummary",
@@ -60826,7 +61330,9 @@ var require_dist_cjs16 = __commonJS({
     };
     var ValidationFindingScopeType = {
       AZURE_SUBSCRIPTION: "azure:subscription",
-      AZURE_TENANT: "azure:tenant"
+      AZURE_TENANT: "azure:tenant",
+      GCP_ORGANIZATION: "gcp:organization",
+      GCP_PROJECT: "gcp:project"
     };
     var ValidationFindingType = {
       ERROR: "ERROR",
@@ -60923,6 +61429,7 @@ var require_dist_cjs16 = __commonJS({
     exports2.CloudConnectorFilter$ = CloudConnectorFilter$;
     exports2.CloudConnectorFilterKey = CloudConnectorFilterKey;
     exports2.CloudConnectorSummary$ = CloudConnectorSummary$;
+    exports2.CloudProvider = CloudProvider;
     exports2.CloudWatchOutputConfig$ = CloudWatchOutputConfig$;
     exports2.Command$ = Command$;
     exports2.CommandFilter$ = CommandFilter$;
@@ -61253,6 +61760,9 @@ var require_dist_cjs16 = __commonJS({
     exports2.Fault = Fault;
     exports2.FeatureNotAvailableException = FeatureNotAvailableException;
     exports2.FeatureNotAvailableException$ = FeatureNotAvailableException$;
+    exports2.GcpConfiguration$ = GcpConfiguration$;
+    exports2.GcpConfigurationTargets$ = GcpConfigurationTargets$;
+    exports2.GcpProject$ = GcpProject$;
     exports2.GetAccessToken$ = GetAccessToken$;
     exports2.GetAccessTokenCommand = GetAccessTokenCommand;
     exports2.GetAccessTokenRequest$ = GetAccessTokenRequest$;
@@ -61747,6 +62257,7 @@ var require_dist_cjs16 = __commonJS({
     exports2.PoliciesLimitExceededException = PoliciesLimitExceededException;
     exports2.PoliciesLimitExceededException$ = PoliciesLimitExceededException$;
     exports2.ProgressCounters$ = ProgressCounters$;
+    exports2.Provider = Provider;
     exports2.PutComplianceItems$ = PutComplianceItems$;
     exports2.PutComplianceItemsCommand = PutComplianceItemsCommand;
     exports2.PutComplianceItemsRequest$ = PutComplianceItemsRequest$;
@@ -61911,6 +62422,7 @@ var require_dist_cjs16 = __commonJS({
     exports2.TargetNotConnected = TargetNotConnected;
     exports2.TargetNotConnected$ = TargetNotConnected$;
     exports2.TargetPreview$ = TargetPreview$;
+    exports2.TargetsSummary$ = TargetsSummary$;
     exports2.TerminateSession$ = TerminateSession$;
     exports2.TerminateSessionCommand = TerminateSessionCommand;
     exports2.TerminateSessionRequest$ = TerminateSessionRequest$;
@@ -62410,7 +62922,7 @@ var require_dist_cjs17 = __commonJS({
       Region: { type: "builtInParams", name: "region" },
       UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" }
     };
-    var version = "3.1166.0";
+    var version = "3.1188.0";
     var packageInfo = {
       version
     };
@@ -62432,6 +62944,19 @@ var require_dist_cjs17 = __commonJS({
           ...opts
         });
         Object.setPrototypeOf(this, _ExpiredTokenException.prototype);
+      }
+    };
+    var InvalidContextAssertionException2 = class _InvalidContextAssertionException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#InvalidContextAssertionException";
+      name = "InvalidContextAssertionException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "InvalidContextAssertionException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InvalidContextAssertionException.prototype);
       }
     };
     var MalformedPolicyDocumentException2 = class _MalformedPolicyDocumentException extends STSServiceException2 {
@@ -62526,6 +63051,45 @@ var require_dist_cjs17 = __commonJS({
         Object.setPrototypeOf(this, _InvalidAuthorizationMessageException.prototype);
       }
     };
+    var MalformedCertificateSigningRequestException = class _MalformedCertificateSigningRequestException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#MalformedCertificateSigningRequestException";
+      name = "MalformedCertificateSigningRequestException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "MalformedCertificateSigningRequestException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _MalformedCertificateSigningRequestException.prototype);
+      }
+    };
+    var RegionalSignerUnavailableException = class _RegionalSignerUnavailableException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#RegionalSignerUnavailableException";
+      name = "RegionalSignerUnavailableException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "RegionalSignerUnavailableException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _RegionalSignerUnavailableException.prototype);
+      }
+    };
+    var SignerNotConfiguredException = class _SignerNotConfiguredException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#SignerNotConfiguredException";
+      name = "SignerNotConfiguredException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "SignerNotConfiguredException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _SignerNotConfiguredException.prototype);
+      }
+    };
     var ExpiredTradeInTokenException = class _ExpiredTradeInTokenException extends STSServiceException2 {
       static shapeId = "com.amazonaws.sts#ExpiredTradeInTokenException";
       name = "ExpiredTradeInTokenException";
@@ -62537,6 +63101,49 @@ var require_dist_cjs17 = __commonJS({
           ...opts
         });
         Object.setPrototypeOf(this, _ExpiredTradeInTokenException.prototype);
+      }
+    };
+    var InsufficientSessionLifetimeException = class _InsufficientSessionLifetimeException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#InsufficientSessionLifetimeException";
+      name = "InsufficientSessionLifetimeException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "InsufficientSessionLifetimeException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InsufficientSessionLifetimeException.prototype);
+      }
+    };
+    var InvalidSubjectCredentialsException = class _InvalidSubjectCredentialsException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#InvalidSubjectCredentialsException";
+      name = "InvalidSubjectCredentialsException";
+      $fault = "client";
+      constructor(opts) {
+        super({
+          name: "InvalidSubjectCredentialsException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InvalidSubjectCredentialsException.prototype);
+      }
+    };
+    var ResourceNotFoundException2 = class _ResourceNotFoundException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#ResourceNotFoundException";
+      name = "ResourceNotFoundException";
+      $fault = "client";
+      ResourceId;
+      ResourceType;
+      constructor(opts) {
+        super({
+          name: "ResourceNotFoundException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _ResourceNotFoundException.prototype);
+        this.ResourceId = opts.ResourceId;
+        this.ResourceType = opts.ResourceType;
       }
     };
     var JWTPayloadSizeExceededException = class _JWTPayloadSizeExceededException extends STSServiceException2 {
@@ -62578,7 +63185,38 @@ var require_dist_cjs17 = __commonJS({
         Object.setPrototypeOf(this, _SessionDurationEscalationException.prototype);
       }
     };
+    var InvalidAttestationDocumentException = class _InvalidAttestationDocumentException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#InvalidAttestationDocumentException";
+      name = "InvalidAttestationDocumentException";
+      $fault = "client";
+      reason;
+      constructor(opts) {
+        super({
+          name: "InvalidAttestationDocumentException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InvalidAttestationDocumentException.prototype);
+        this.reason = opts.reason;
+      }
+    };
+    var InvalidWorkloadIdentityConfigurationException = class _InvalidWorkloadIdentityConfigurationException extends STSServiceException2 {
+      static shapeId = "com.amazonaws.sts#InvalidWorkloadIdentityConfigurationException";
+      name = "InvalidWorkloadIdentityConfigurationException";
+      $fault = "client";
+      reason;
+      constructor(opts) {
+        super({
+          name: "InvalidWorkloadIdentityConfigurationException",
+          $fault: "client",
+          ...opts
+        });
+        Object.setPrototypeOf(this, _InvalidWorkloadIdentityConfigurationException.prototype);
+        this.reason = opts.reason;
+      }
+    };
     var _A2 = "Arn";
+    var _AD = "AttestationDocument";
     var _AKI2 = "AccessKeyId";
     var _AP = "AssumedPrincipal";
     var _AR2 = "AssumeRole";
@@ -62597,8 +63235,12 @@ var require_dist_cjs17 = __commonJS({
     var _ARs = "AssumeRoot";
     var _Ac = "Account";
     var _Au2 = "Audience";
+    var _B = "Bundle";
     var _C2 = "Credentials";
     var _CA2 = "ContextAssertion";
+    var _CC = "CertificateChain";
+    var _CSR = "CertificateSigningRequest";
+    var _Ce = "Certificate";
     var _DAM = "DecodeAuthorizationMessage";
     var _DAMR = "DecodeAuthorizationMessageRequest";
     var _DAMRe = "DecodeAuthorizationMessageResponse";
@@ -62609,37 +63251,62 @@ var require_dist_cjs17 = __commonJS({
     var _EM = "EncodedMessage";
     var _ETE3 = "ExpiredTokenException";
     var _ETITE = "ExpiredTradeInTokenException";
+    var _FPA2 = "FederatedProviderArn";
     var _FU = "FederatedUser";
     var _FUI = "FederatedUserId";
     var _GAKI = "GetAccessKeyInfo";
     var _GAKIR = "GetAccessKeyInfoRequest";
     var _GAKIRe = "GetAccessKeyInfoResponse";
+    var _GC = "GetCertificate";
     var _GCI = "GetCallerIdentity";
     var _GCIR = "GetCallerIdentityRequest";
     var _GCIRe = "GetCallerIdentityResponse";
+    var _GCR = "GetCertificateRequest";
+    var _GCRe = "GetCertificateResponse";
     var _GDAT = "GetDelegatedAccessToken";
     var _GDATR = "GetDelegatedAccessTokenRequest";
     var _GDATRe = "GetDelegatedAccessTokenResponse";
     var _GFT = "GetFederationToken";
     var _GFTR = "GetFederationTokenRequest";
     var _GFTRe = "GetFederationTokenResponse";
+    var _GSC = "GetScopedCredentials";
+    var _GSCR = "GetScopedCredentialsRequest";
+    var _GSCRe = "GetScopedCredentialsResponse";
     var _GST = "GetSessionToken";
     var _GSTR = "GetSessionTokenRequest";
     var _GSTRe = "GetSessionTokenResponse";
+    var _GTB = "GetTrustBundles";
+    var _GTBR = "GetTrustBundlesRequest";
+    var _GTBRe = "GetTrustBundlesResponse";
     var _GWIT = "GetWebIdentityToken";
     var _GWITR = "GetWebIdentityTokenRequest";
     var _GWITRe = "GetWebIdentityTokenResponse";
-    var _I = "Issuer";
+    var _I2 = "Issuer";
+    var _IADE = "InvalidAttestationDocumentException";
     var _IAME = "InvalidAuthorizationMessageException";
+    var _ICAE2 = "InvalidContextAssertionException";
     var _IDPCEE2 = "IDPCommunicationErrorException";
     var _IDPRCE2 = "IDPRejectedClaimException";
     var _IITE2 = "InvalidIdentityTokenException";
+    var _IP2 = "IdentityProvider";
+    var _ISCE = "InvalidSubjectCredentialsException";
+    var _ISLE = "InsufficientSessionLifetimeException";
+    var _IWIC = "IssueWorkloadIdentityContext";
+    var _IWICE = "InvalidWorkloadIdentityConfigurationException";
+    var _IWICR = "IssueWorkloadIdentityContextRequest";
+    var _IWICRs = "IssueWorkloadIdentityContextResponse";
     var _JWTPSEE = "JWTPayloadSizeExceededException";
     var _K2 = "Key";
+    var _M = "Message";
+    var _MCSRE = "MalformedCertificateSigningRequestException";
+    var _MDS = "MaxDurationSeconds";
     var _MPDE2 = "MalformedPolicyDocumentException";
     var _MSTS2 = "MinimumSessionTokenSize";
     var _N = "Name";
+    var _NA = "NotAfter";
+    var _NB = "NotBefore";
     var _NQ = "NameQualifier";
+    var _OI2 = "OriginIdentity";
     var _OWIFDE = "OutboundWebIdentityFederationDisabledException";
     var _P2 = "Policy";
     var _PA2 = "PolicyArns";
@@ -62655,30 +63322,52 @@ var require_dist_cjs17 = __commonJS({
     var _Pr2 = "Provider";
     var _RA2 = "RoleArn";
     var _RDE2 = "RegionDisabledException";
+    var _RI = "ResourceId";
+    var _RNFE2 = "ResourceNotFoundException";
     var _RSN2 = "RoleSessionName";
-    var _S = "Subject";
+    var _RSUE = "RegionalSignerUnavailableException";
+    var _RT3 = "ResourceType";
+    var _S2 = "Subject";
     var _SA = "SigningAlgorithm";
     var _SAK2 = "SecretAccessKey";
     var _SAMLA = "SAMLAssertion";
     var _SAMLAT = "SAMLAssertionType";
     var _SDEE = "SessionDurationEscalationException";
+    var _SDS = "SessionDurationSeconds";
+    var _SE = "SessionExpiration";
     var _SFWIT2 = "SubjectFromWebIdentityToken";
     var _SI2 = "SourceIdentity";
+    var _SIe = "SessionInfo";
+    var _SM = "SubjectMode";
     var _SN2 = "SerialNumber";
+    var _SNCE = "SignerNotConfiguredException";
+    var _SPC = "ScopedPoliciesCount";
+    var _SS = "ScopedSession";
+    var _SSD = "ScopedSessionDescription";
+    var _SSI = "ScopedSessionId";
     var _ST2 = "SubjectType";
     var _STS2 = "SessionTokenSize";
     var _STU2 = "SessionTokenUtilization";
     var _STe = "SessionToken";
+    var _Sc = "Scope";
     var _T2 = "Tags";
+    var _TB = "TrustBundles";
+    var _TBE = "TrustBundleEntry";
     var _TC2 = "TokenCode";
+    var _TCr2 = "TransactionContext";
+    var _TD = "TrustDomain";
+    var _TIPC2 = "TrustedIdentityPropagationContext";
     var _TIT = "TradeInToken";
     var _TP = "TargetPrincipal";
     var _TPA = "TaskPolicyArn";
+    var _TRA = "TargetRoleArn";
+    var _TT = "TokenType";
     var _TTK2 = "TransitiveTagKeys";
     var _Ta2 = "Tag";
     var _UI = "UserId";
     var _V2 = "Value";
     var _WIT2 = "WebIdentityToken";
+    var _WITA = "WorkloadIdentityTemplateArn";
     var _a2 = "arn";
     var _aKST2 = "accessKeySecretType";
     var _aQE2 = "awsQueryError";
@@ -62687,11 +63376,19 @@ var require_dist_cjs17 = __commonJS({
     var _e5 = "error";
     var _hE5 = "httpError";
     var _m4 = "message";
+    var _oIIT2 = "originIdentityIssuerType";
+    var _oIST2 = "originIdentitySubjectType";
+    var _oISTT2 = "originIdentitySubjectTypeType";
     var _pDLT2 = "policyDescriptorListType";
+    var _r3 = "reason";
     var _s5 = "smithy.ts.sdk.synthetic.com.amazonaws.sts";
+    var _tBLT = "trustBundleListType";
+    var _tCIPMT2 = "transactionContextIdentityProviderMapType";
+    var _tCVT2 = "transactionContextValueType";
     var _tITT = "tradeInTokenType";
     var _tLT2 = "tagListType";
     var _wITT = "webIdentityTokenType";
+    var _xN = "xmlName";
     var n05 = "com.amazonaws.sts";
     var _s_registry5 = new TypeRegistry2(_s5);
     var STSServiceException$2 = [-3, _s5, "STSServiceException", 0, [], []];
@@ -62733,6 +63430,25 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(IDPRejectedClaimException$2, IDPRejectedClaimException2);
+    var InsufficientSessionLifetimeException$ = [
+      -3,
+      n05,
+      _ISLE,
+      { [_aQE2]: [`InsufficientSessionLifetime`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(InsufficientSessionLifetimeException$, InsufficientSessionLifetimeException);
+    var InvalidAttestationDocumentException$ = [
+      -3,
+      n05,
+      _IADE,
+      { [_aQE2]: [`InvalidAttestationDocument`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4, _r3],
+      [[0, { [_xN]: _M }], 0],
+      2
+    ];
+    n0_registry5.registerError(InvalidAttestationDocumentException$, InvalidAttestationDocumentException);
     var InvalidAuthorizationMessageException$ = [
       -3,
       n05,
@@ -62742,6 +63458,15 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(InvalidAuthorizationMessageException$, InvalidAuthorizationMessageException);
+    var InvalidContextAssertionException$2 = [
+      -3,
+      n05,
+      _ICAE2,
+      { [_aQE2]: [`InvalidContextAssertion`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(InvalidContextAssertionException$2, InvalidContextAssertionException2);
     var InvalidIdentityTokenException$2 = [
       -3,
       n05,
@@ -62751,6 +63476,25 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(InvalidIdentityTokenException$2, InvalidIdentityTokenException2);
+    var InvalidSubjectCredentialsException$ = [
+      -3,
+      n05,
+      _ISCE,
+      { [_aQE2]: [`InvalidSubjectCredentials`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(InvalidSubjectCredentialsException$, InvalidSubjectCredentialsException);
+    var InvalidWorkloadIdentityConfigurationException$ = [
+      -3,
+      n05,
+      _IWICE,
+      { [_aQE2]: [`InvalidWorkloadIdentityConfiguration`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4, _r3],
+      [[0, { [_xN]: _M }], 0],
+      2
+    ];
+    n0_registry5.registerError(InvalidWorkloadIdentityConfigurationException$, InvalidWorkloadIdentityConfigurationException);
     var JWTPayloadSizeExceededException$ = [
       -3,
       n05,
@@ -62760,6 +63504,15 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(JWTPayloadSizeExceededException$, JWTPayloadSizeExceededException);
+    var MalformedCertificateSigningRequestException$ = [
+      -3,
+      n05,
+      _MCSRE,
+      { [_aQE2]: [`MalformedCertificateSigningRequestException`, 400], [_e5]: _c5, [_hE5]: 400 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(MalformedCertificateSigningRequestException$, MalformedCertificateSigningRequestException);
     var MalformedPolicyDocumentException$2 = [
       -3,
       n05,
@@ -62787,6 +63540,15 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(PackedPolicyTooLargeException$2, PackedPolicyTooLargeException2);
+    var RegionalSignerUnavailableException$ = [
+      -3,
+      n05,
+      _RSUE,
+      { [_aQE2]: [`RegionalSignerUnavailableException`, 404], [_e5]: _c5, [_hE5]: 404 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(RegionalSignerUnavailableException$, RegionalSignerUnavailableException);
     var RegionDisabledException$2 = [
       -3,
       n05,
@@ -62796,6 +63558,15 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(RegionDisabledException$2, RegionDisabledException2);
+    var ResourceNotFoundException$2 = [
+      -3,
+      n05,
+      _RNFE2,
+      { [_aQE2]: [`ResourceNotFoundException`, 404], [_e5]: _c5, [_hE5]: 404 },
+      [_m4, _RI, _RT3],
+      [0, 0, 0]
+    ];
+    n0_registry5.registerError(ResourceNotFoundException$2, ResourceNotFoundException2);
     var SessionDurationEscalationException$ = [
       -3,
       n05,
@@ -62805,14 +63576,27 @@ var require_dist_cjs17 = __commonJS({
       [0]
     ];
     n0_registry5.registerError(SessionDurationEscalationException$, SessionDurationEscalationException);
+    var SignerNotConfiguredException$ = [
+      -3,
+      n05,
+      _SNCE,
+      { [_aQE2]: [`SignerNotConfiguredException`, 404], [_e5]: _c5, [_hE5]: 404 },
+      [_m4],
+      [0]
+    ];
+    n0_registry5.registerError(SignerNotConfiguredException$, SignerNotConfiguredException);
     var errorTypeRegistries5 = [
       _s_registry5,
       n0_registry5
     ];
     var accessKeySecretType2 = [0, n05, _aKST2, 8, 0];
     var clientTokenType2 = [0, n05, _cTT2, 8, 0];
+    var originIdentityIssuerType2 = [0, n05, _oIIT2, 8, 0];
+    var originIdentitySubjectType2 = [0, n05, _oIST2, 8, 0];
+    var originIdentitySubjectTypeType2 = [0, n05, _oISTT2, 8, 0];
     var SAMLAssertionType = [0, n05, _SAMLAT, 8, 0];
     var tradeInTokenType = [0, n05, _tITT, 8, 0];
+    var transactionContextValueType2 = [0, n05, _tCVT2, 8, 0];
     var webIdentityTokenType = [0, n05, _wITT, 8, 0];
     var AssumedRoleUser$2 = [
       3,
@@ -62854,25 +63638,25 @@ var require_dist_cjs17 = __commonJS({
       n05,
       _ARWSAMLRs,
       0,
-      [_C2, _ARU2, _PPS2, _S, _ST2, _I, _Au2, _NQ, _SI2, _STU2, _STS2],
-      [[() => Credentials$2, 0], () => AssumedRoleUser$2, 1, 0, 0, 0, 0, 0, 0, 1, 1]
+      [_C2, _ARU2, _PPS2, _S2, _ST2, _I2, _Au2, _NQ, _SI2, _STU2, _STS2, _TIPC2],
+      [[() => Credentials$2, 0], () => AssumedRoleUser$2, 1, 0, 0, 0, 0, 0, 0, 1, 1, [() => TrustedIdentityPropagationContext$2, 0]]
     ];
     var AssumeRoleWithWebIdentityRequest$2 = [
       3,
       n05,
       _ARWWIR2,
       0,
-      [_RA2, _RSN2, _WIT2, _PI2, _PA2, _P2, _DS2, _MSTS2],
-      [0, 0, [() => clientTokenType2, 0], 0, () => policyDescriptorListType2, 0, 1, 1],
-      3
+      [_RA2, _WIT2, _RSN2, _PI2, _PA2, _P2, _DS2, _MSTS2],
+      [0, [() => clientTokenType2, 0], 0, 0, () => policyDescriptorListType2, 0, 1, 1],
+      2
     ];
     var AssumeRoleWithWebIdentityResponse$2 = [
       3,
       n05,
       _ARWWIRs2,
       0,
-      [_C2, _SFWIT2, _ARU2, _PPS2, _Pr2, _Au2, _SI2, _STU2, _STS2],
-      [[() => Credentials$2, 0], 0, () => AssumedRoleUser$2, 1, 0, 0, 0, 1, 1]
+      [_C2, _SFWIT2, _ARU2, _PPS2, _Pr2, _Au2, _SI2, _STU2, _STS2, _TIPC2],
+      [[() => Credentials$2, 0], 0, () => AssumedRoleUser$2, 1, 0, 0, 0, 1, 1, [() => TrustedIdentityPropagationContext$2, 0]]
     ];
     var AssumeRootRequest$ = [
       3,
@@ -62959,6 +63743,23 @@ var require_dist_cjs17 = __commonJS({
       [_UI, _Ac, _A2],
       [0, 0, 0]
     ];
+    var GetCertificateRequest$ = [
+      3,
+      n05,
+      _GCR,
+      0,
+      [_CSR, _MDS],
+      [0, 1],
+      1
+    ];
+    var GetCertificateResponse$ = [
+      3,
+      n05,
+      _GCRe,
+      0,
+      [_Ce, _CC, _NB, _NA, _S2],
+      [0, 0, 4, 4, 0]
+    ];
     var GetDelegatedAccessTokenRequest$ = [
       3,
       n05,
@@ -62993,6 +63794,22 @@ var require_dist_cjs17 = __commonJS({
       [_C2, _FU, _PPS2, _STU2, _STS2],
       [[() => Credentials$2, 0], () => FederatedUser$, 1, 1, 1]
     ];
+    var GetScopedCredentialsRequest$ = [
+      3,
+      n05,
+      _GSCR,
+      0,
+      [_P2, _DS2, _MSTS2, _SSD],
+      [0, 1, 1, 0]
+    ];
+    var GetScopedCredentialsResponse$ = [
+      3,
+      n05,
+      _GSCRe,
+      0,
+      [_C2, _SIe, _STU2, _STS2, _SPC, _SI2],
+      [[() => Credentials$2, 0], () => ScopedSession$, 1, 1, 1, 0]
+    ];
     var GetSessionTokenRequest$ = [
       3,
       n05,
@@ -63009,13 +63826,30 @@ var require_dist_cjs17 = __commonJS({
       [_C2, _STU2, _STS2],
       [[() => Credentials$2, 0], 1, 1]
     ];
+    var GetTrustBundlesRequest$ = [
+      3,
+      n05,
+      _GTBR,
+      0,
+      [_PAro],
+      [0],
+      1
+    ];
+    var GetTrustBundlesResponse$ = [
+      3,
+      n05,
+      _GTBRe,
+      0,
+      [_TB],
+      [() => trustBundleListType]
+    ];
     var GetWebIdentityTokenRequest$ = [
       3,
       n05,
       _GWITR,
       0,
-      [_Au2, _SA, _DS2, _T2],
-      [64 | 0, 0, 1, () => tagListType2],
+      [_Au2, _SA, _DS2, _Sc, _SM, _T2, _TT],
+      [64 | 0, 0, 1, 0, 0, () => tagListType2, 0],
       2
     ];
     var GetWebIdentityTokenResponse$ = [
@@ -63025,6 +63859,32 @@ var require_dist_cjs17 = __commonJS({
       0,
       [_WIT2, _E2],
       [[() => webIdentityTokenType, 0], 4]
+    ];
+    var IssueWorkloadIdentityContextRequest$ = [
+      3,
+      n05,
+      _IWICR,
+      0,
+      [_AD, _WITA, _TRA, _DS2, _SDS],
+      [0, 0, 0, 1, 1],
+      1
+    ];
+    var IssueWorkloadIdentityContextResponse$ = [
+      3,
+      n05,
+      _IWICRs,
+      0,
+      [_PCr2, _S2, _Au2, _E2, _SE],
+      [() => ProvidedContext$2, 0, 0, 4, 4],
+      2
+    ];
+    var OriginIdentity$2 = [
+      3,
+      n05,
+      _OI2,
+      0,
+      [_S2, _ST2, _I2, _FPA2],
+      [[() => originIdentitySubjectType2, 0], [() => originIdentitySubjectTypeType2, 0], [() => originIdentityIssuerType2, 0], 0]
     ];
     var PolicyDescriptorType$2 = [
       3,
@@ -63042,6 +63902,15 @@ var require_dist_cjs17 = __commonJS({
       [_PAro, _CA2],
       [0, 0]
     ];
+    var ScopedSession$ = [
+      3,
+      n05,
+      _SS,
+      0,
+      [_SSI, _A2],
+      [0, 0],
+      2
+    ];
     var Tag$2 = [
       3,
       n05,
@@ -63050,6 +63919,31 @@ var require_dist_cjs17 = __commonJS({
       [_K2, _V2],
       [0, 0],
       2
+    ];
+    var TransactionContext$2 = [
+      3,
+      n05,
+      _TCr2,
+      0,
+      [_IP2],
+      [[() => transactionContextIdentityProviderMapType2, 0]]
+    ];
+    var TrustBundleEntry$ = [
+      3,
+      n05,
+      _TBE,
+      0,
+      [_TD, _B],
+      [0, 0],
+      2
+    ];
+    var TrustedIdentityPropagationContext$2 = [
+      3,
+      n05,
+      _TIPC2,
+      8,
+      [_OI2, _TCr2],
+      [[() => OriginIdentity$2, 0], [() => TransactionContext$2, 0]]
     ];
     var policyDescriptorListType2 = [
       1,
@@ -63071,6 +63965,27 @@ var require_dist_cjs17 = __commonJS({
       _tLT2,
       0,
       () => Tag$2
+    ];
+    var trustBundleListType = [
+      1,
+      n05,
+      _tBLT,
+      0,
+      () => TrustBundleEntry$
+    ];
+    var transactionContextIdentityProviderMapType2 = [
+      2,
+      n05,
+      _tCIPMT2,
+      0,
+      [
+        0,
+        0
+      ],
+      [
+        () => transactionContextValueType2,
+        0
+      ]
     ];
     var AssumeRole$2 = [
       9,
@@ -63128,6 +64043,14 @@ var require_dist_cjs17 = __commonJS({
       () => GetCallerIdentityRequest$,
       () => GetCallerIdentityResponse$
     ];
+    var GetCertificate$ = [
+      9,
+      n05,
+      _GC,
+      0,
+      () => GetCertificateRequest$,
+      () => GetCertificateResponse$
+    ];
     var GetDelegatedAccessToken$ = [
       9,
       n05,
@@ -63144,6 +64067,14 @@ var require_dist_cjs17 = __commonJS({
       () => GetFederationTokenRequest$,
       () => GetFederationTokenResponse$
     ];
+    var GetScopedCredentials$ = [
+      9,
+      n05,
+      _GSC,
+      0,
+      () => GetScopedCredentialsRequest$,
+      () => GetScopedCredentialsResponse$
+    ];
     var GetSessionToken$ = [
       9,
       n05,
@@ -63152,6 +64083,14 @@ var require_dist_cjs17 = __commonJS({
       () => GetSessionTokenRequest$,
       () => GetSessionTokenResponse$
     ];
+    var GetTrustBundles$ = [
+      9,
+      n05,
+      _GTB,
+      0,
+      () => GetTrustBundlesRequest$,
+      () => GetTrustBundlesResponse$
+    ];
     var GetWebIdentityToken$ = [
       9,
       n05,
@@ -63159,6 +64098,14 @@ var require_dist_cjs17 = __commonJS({
       0,
       () => GetWebIdentityTokenRequest$,
       () => GetWebIdentityTokenResponse$
+    ];
+    var IssueWorkloadIdentityContext$ = [
+      9,
+      n05,
+      _IWIC,
+      0,
+      () => IssueWorkloadIdentityContextRequest$,
+      () => IssueWorkloadIdentityContextResponse$
     ];
     var getRuntimeConfig$1 = (config) => {
       return {
@@ -63348,13 +64295,21 @@ var require_dist_cjs17 = __commonJS({
     };
     var GetCallerIdentityCommand = class extends command5(_ep05, _mw05, "GetCallerIdentity", GetCallerIdentity$) {
     };
+    var GetCertificateCommand = class extends command5(_ep05, _mw05, "GetCertificate", GetCertificate$) {
+    };
     var GetDelegatedAccessTokenCommand = class extends command5(_ep05, _mw05, "GetDelegatedAccessToken", GetDelegatedAccessToken$) {
     };
     var GetFederationTokenCommand = class extends command5(_ep05, _mw05, "GetFederationToken", GetFederationToken$) {
     };
+    var GetScopedCredentialsCommand = class extends command5(_ep05, _mw05, "GetScopedCredentials", GetScopedCredentials$) {
+    };
     var GetSessionTokenCommand = class extends command5(_ep05, _mw05, "GetSessionToken", GetSessionToken$) {
     };
+    var GetTrustBundlesCommand = class extends command5(_ep05, _mw05, "GetTrustBundles", GetTrustBundles$) {
+    };
     var GetWebIdentityTokenCommand = class extends command5(_ep05, _mw05, "GetWebIdentityToken", GetWebIdentityToken$) {
+    };
+    var IssueWorkloadIdentityContextCommand = class extends command5(_ep05, _mw05, "IssueWorkloadIdentityContext", IssueWorkloadIdentityContext$) {
     };
     var commands5 = {
       AssumeRoleCommand: AssumeRoleCommand2,
@@ -63364,14 +64319,42 @@ var require_dist_cjs17 = __commonJS({
       DecodeAuthorizationMessageCommand,
       GetAccessKeyInfoCommand,
       GetCallerIdentityCommand,
+      GetCertificateCommand,
       GetDelegatedAccessTokenCommand,
       GetFederationTokenCommand,
+      GetScopedCredentialsCommand,
       GetSessionTokenCommand,
-      GetWebIdentityTokenCommand
+      GetTrustBundlesCommand,
+      GetWebIdentityTokenCommand,
+      IssueWorkloadIdentityContextCommand
     };
     var STS2 = class extends STSClient3 {
     };
     createAggregatedClient2(commands5, STS2);
+    var WebIdentityTokenSubjectModeType = {
+      AWS_IDENTITY: "AWSIdentity",
+      ORIGIN_IDENTITY: "OriginIdentity"
+    };
+    var WebIdentityTokenTypeType = {
+      AWS_IDENTITY: "AWSIdentity",
+      JWT_SVID: "JWT_SVID"
+    };
+    var InvalidAttestationDocumentReason = {
+      CANNOT_PARSE: "cannotParse",
+      DUPLICATE_KEY: "duplicateKey",
+      INVALID_KEY: "invalidKey",
+      INVALID_VALUE: "invalidValue",
+      PROVIDER_NOT_FOUND: "providerNotFound",
+      TOO_LARGE: "tooLarge",
+      UNEXPECTED_ATTESTATION: "unexpectedAttestation",
+      UNRESOLVED_TEMPLATE_VARIABLE: "unresolvedTemplateVariable"
+    };
+    var InvalidWorkloadIdentityConfigurationReason = {
+      CASE_ONLY_DUPLICATE_TAG_KEYS: "caseOnlyDuplicateTagKeys",
+      IDENTIFIER_TOO_LARGE: "identifierTooLarge",
+      UNRENDERABLE_TEMPLATE: "unrenderableTemplate",
+      UNSUPPORTED_TAG_KEY_CHARACTERS: "unsupportedTagKeyCharacters"
+    };
     var getAccountIdFromAssumedRoleUser2 = (assumedRoleUser) => {
       if (typeof assumedRoleUser?.Arn === "string") {
         const arnComponents = assumedRoleUser.Arn.split(":");
@@ -63525,6 +64508,10 @@ var require_dist_cjs17 = __commonJS({
     exports2.GetCallerIdentityCommand = GetCallerIdentityCommand;
     exports2.GetCallerIdentityRequest$ = GetCallerIdentityRequest$;
     exports2.GetCallerIdentityResponse$ = GetCallerIdentityResponse$;
+    exports2.GetCertificate$ = GetCertificate$;
+    exports2.GetCertificateCommand = GetCertificateCommand;
+    exports2.GetCertificateRequest$ = GetCertificateRequest$;
+    exports2.GetCertificateResponse$ = GetCertificateResponse$;
     exports2.GetDelegatedAccessToken$ = GetDelegatedAccessToken$;
     exports2.GetDelegatedAccessTokenCommand = GetDelegatedAccessTokenCommand;
     exports2.GetDelegatedAccessTokenRequest$ = GetDelegatedAccessTokenRequest$;
@@ -63533,10 +64520,18 @@ var require_dist_cjs17 = __commonJS({
     exports2.GetFederationTokenCommand = GetFederationTokenCommand;
     exports2.GetFederationTokenRequest$ = GetFederationTokenRequest$;
     exports2.GetFederationTokenResponse$ = GetFederationTokenResponse$;
+    exports2.GetScopedCredentials$ = GetScopedCredentials$;
+    exports2.GetScopedCredentialsCommand = GetScopedCredentialsCommand;
+    exports2.GetScopedCredentialsRequest$ = GetScopedCredentialsRequest$;
+    exports2.GetScopedCredentialsResponse$ = GetScopedCredentialsResponse$;
     exports2.GetSessionToken$ = GetSessionToken$;
     exports2.GetSessionTokenCommand = GetSessionTokenCommand;
     exports2.GetSessionTokenRequest$ = GetSessionTokenRequest$;
     exports2.GetSessionTokenResponse$ = GetSessionTokenResponse$;
+    exports2.GetTrustBundles$ = GetTrustBundles$;
+    exports2.GetTrustBundlesCommand = GetTrustBundlesCommand;
+    exports2.GetTrustBundlesRequest$ = GetTrustBundlesRequest$;
+    exports2.GetTrustBundlesResponse$ = GetTrustBundlesResponse$;
     exports2.GetWebIdentityToken$ = GetWebIdentityToken$;
     exports2.GetWebIdentityTokenCommand = GetWebIdentityTokenCommand;
     exports2.GetWebIdentityTokenRequest$ = GetWebIdentityTokenRequest$;
@@ -63545,14 +64540,33 @@ var require_dist_cjs17 = __commonJS({
     exports2.IDPCommunicationErrorException$ = IDPCommunicationErrorException$2;
     exports2.IDPRejectedClaimException = IDPRejectedClaimException2;
     exports2.IDPRejectedClaimException$ = IDPRejectedClaimException$2;
+    exports2.InsufficientSessionLifetimeException = InsufficientSessionLifetimeException;
+    exports2.InsufficientSessionLifetimeException$ = InsufficientSessionLifetimeException$;
+    exports2.InvalidAttestationDocumentException = InvalidAttestationDocumentException;
+    exports2.InvalidAttestationDocumentException$ = InvalidAttestationDocumentException$;
+    exports2.InvalidAttestationDocumentReason = InvalidAttestationDocumentReason;
     exports2.InvalidAuthorizationMessageException = InvalidAuthorizationMessageException;
     exports2.InvalidAuthorizationMessageException$ = InvalidAuthorizationMessageException$;
+    exports2.InvalidContextAssertionException = InvalidContextAssertionException2;
+    exports2.InvalidContextAssertionException$ = InvalidContextAssertionException$2;
     exports2.InvalidIdentityTokenException = InvalidIdentityTokenException2;
     exports2.InvalidIdentityTokenException$ = InvalidIdentityTokenException$2;
+    exports2.InvalidSubjectCredentialsException = InvalidSubjectCredentialsException;
+    exports2.InvalidSubjectCredentialsException$ = InvalidSubjectCredentialsException$;
+    exports2.InvalidWorkloadIdentityConfigurationException = InvalidWorkloadIdentityConfigurationException;
+    exports2.InvalidWorkloadIdentityConfigurationException$ = InvalidWorkloadIdentityConfigurationException$;
+    exports2.InvalidWorkloadIdentityConfigurationReason = InvalidWorkloadIdentityConfigurationReason;
+    exports2.IssueWorkloadIdentityContext$ = IssueWorkloadIdentityContext$;
+    exports2.IssueWorkloadIdentityContextCommand = IssueWorkloadIdentityContextCommand;
+    exports2.IssueWorkloadIdentityContextRequest$ = IssueWorkloadIdentityContextRequest$;
+    exports2.IssueWorkloadIdentityContextResponse$ = IssueWorkloadIdentityContextResponse$;
     exports2.JWTPayloadSizeExceededException = JWTPayloadSizeExceededException;
     exports2.JWTPayloadSizeExceededException$ = JWTPayloadSizeExceededException$;
+    exports2.MalformedCertificateSigningRequestException = MalformedCertificateSigningRequestException;
+    exports2.MalformedCertificateSigningRequestException$ = MalformedCertificateSigningRequestException$;
     exports2.MalformedPolicyDocumentException = MalformedPolicyDocumentException2;
     exports2.MalformedPolicyDocumentException$ = MalformedPolicyDocumentException$2;
+    exports2.OriginIdentity$ = OriginIdentity$2;
     exports2.OutboundWebIdentityFederationDisabledException = OutboundWebIdentityFederationDisabledException;
     exports2.OutboundWebIdentityFederationDisabledException$ = OutboundWebIdentityFederationDisabledException$;
     exports2.PackedPolicyTooLargeException = PackedPolicyTooLargeException2;
@@ -63561,13 +64575,25 @@ var require_dist_cjs17 = __commonJS({
     exports2.ProvidedContext$ = ProvidedContext$2;
     exports2.RegionDisabledException = RegionDisabledException2;
     exports2.RegionDisabledException$ = RegionDisabledException$2;
+    exports2.RegionalSignerUnavailableException = RegionalSignerUnavailableException;
+    exports2.RegionalSignerUnavailableException$ = RegionalSignerUnavailableException$;
+    exports2.ResourceNotFoundException = ResourceNotFoundException2;
+    exports2.ResourceNotFoundException$ = ResourceNotFoundException$2;
     exports2.STS = STS2;
     exports2.STSClient = STSClient3;
     exports2.STSServiceException = STSServiceException2;
     exports2.STSServiceException$ = STSServiceException$2;
+    exports2.ScopedSession$ = ScopedSession$;
     exports2.SessionDurationEscalationException = SessionDurationEscalationException;
     exports2.SessionDurationEscalationException$ = SessionDurationEscalationException$;
+    exports2.SignerNotConfiguredException = SignerNotConfiguredException;
+    exports2.SignerNotConfiguredException$ = SignerNotConfiguredException$;
     exports2.Tag$ = Tag$2;
+    exports2.TransactionContext$ = TransactionContext$2;
+    exports2.TrustBundleEntry$ = TrustBundleEntry$;
+    exports2.TrustedIdentityPropagationContext$ = TrustedIdentityPropagationContext$2;
+    exports2.WebIdentityTokenSubjectModeType = WebIdentityTokenSubjectModeType;
+    exports2.WebIdentityTokenTypeType = WebIdentityTokenTypeType;
     exports2.decorateDefaultCredentialProvider = decorateDefaultCredentialProvider2;
     exports2.errorTypeRegistries = errorTypeRegistries5;
     exports2.getDefaultRoleAssumer = getDefaultRoleAssumer3;
@@ -81094,7 +82120,7 @@ function bind2(fn, thisArg) {
 var { toString } = Object.prototype;
 var { getPrototypeOf } = Object;
 var { iterator: iterator2, toStringTag } = Symbol;
-var hasOwnProperty = (({ hasOwnProperty: hasOwnProperty2 }) => (obj, prop) => hasOwnProperty2.call(obj, prop))(Object.prototype);
+var hasOwnProperty = (({ hasOwnProperty: hasOwnProperty3 }) => (obj, prop) => hasOwnProperty3.call(obj, prop))(Object.prototype);
 var isUnsafeObjectKey = (prop) => typeof prop === "string" && (prop === "__proto__" || prop === "constructor" || prop === "prototype");
 var isPrototypeBoundary = (obj, prototype2, source) => obj === Object.prototype || !source && prototype2 === null;
 var isSafeAndFullyMutable = (obj) => {
@@ -82073,6 +83099,7 @@ var AxiosHeaders = class {
 AxiosHeaders.accessor([
   "Content-Type",
   "Content-Length",
+  "Content-Encoding",
   "Accept",
   "Accept-Encoding",
   "User-Agent",
@@ -82558,8 +83585,10 @@ var InterceptorManager = class {
     const handler2 = {
       fulfilled,
       rejected,
-      synchronous: options ? options.synchronous : false,
-      runWhen: options ? options.runWhen : null
+      // Options from a class or template object are read as usual; a value
+      // only inherited from Object.prototype is ignored.
+      synchronous: options && utils_default.hasOwnInPrototypeChain(options, "synchronous") ? options.synchronous : false,
+      runWhen: options && utils_default.hasOwnInPrototypeChain(options, "runWhen") ? options.runWhen : null
     };
     const internals = this[$internals2];
     if (this.handlers == null) {
@@ -83017,6 +84046,9 @@ function combineURLs(baseURL, relativeURL) {
   while (end2 > 0 && baseURL.charCodeAt(end2 - 1) === 47) {
     end2--;
   }
+  if (end2 === 0) {
+    return "/" + relativeURL.replace(/^[/\\\t\n\r]+/, "");
+  }
   return baseURL.slice(0, end2) + "/" + relativeURL.replace(/^\/+/, "");
 }
 
@@ -83078,7 +84110,8 @@ function buildFullPath(baseURL, requestedURL, allowAbsoluteUrls, config) {
   return requestedURL;
 }
 
-// node_modules/proxy-from-env/index.js
+// node_modules/axios/lib/helpers/proxyFromEnv.js
+var hasOwnProperty2 = Object.prototype.hasOwnProperty;
 var DEFAULT_PORTS2 = {
   ftp: 21,
   gopher: 70,
@@ -83090,59 +84123,66 @@ var DEFAULT_PORTS2 = {
 function parseUrl3(urlString) {
   try {
     return new URL(urlString);
-  } catch {
+  } catch (err) {
     return null;
   }
 }
+function readEnv(name) {
+  const env2 = process.env;
+  if (name in Object.prototype && !hasOwnProperty2.call(env2, name)) {
+    return void 0;
+  }
+  return env2[name];
+}
+function getEnv(key) {
+  return readEnv(key.toLowerCase()) || readEnv(key.toUpperCase()) || "";
+}
+function shouldProxy(hostname, port) {
+  const noProxy = getEnv("no_proxy").toLowerCase();
+  if (!noProxy) {
+    return true;
+  }
+  if (noProxy === "*") {
+    return false;
+  }
+  return noProxy.split(/[,\s]/).every((entry) => {
+    if (!entry) {
+      return true;
+    }
+    const parsedEntry = entry.match(/^(.+):(\d+)$/);
+    let entryHostname = parsedEntry ? parsedEntry[1] : entry;
+    const entryPort = parsedEntry ? parseInt(parsedEntry[2], 10) : 0;
+    if (entryPort && entryPort !== port) {
+      return true;
+    }
+    if (!/^[.*]/.test(entryHostname)) {
+      return hostname !== entryHostname;
+    }
+    if (entryHostname.charAt(0) === "*") {
+      entryHostname = entryHostname.slice(1);
+    }
+    return !hostname.endsWith(entryHostname);
+  });
+}
 function getProxyForUrl(url2) {
-  var parsedUrl = (typeof url2 === "string" ? parseUrl3(url2) : url2) || {};
-  var proto = parsedUrl.protocol;
-  var hostname = parsedUrl.host;
-  var port = parsedUrl.port;
+  const parsedUrl = (typeof url2 === "string" ? parseUrl3(url2) : url2) || {};
+  let proto = parsedUrl.protocol;
+  let hostname = parsedUrl.host;
+  let port = parsedUrl.port;
   if (typeof hostname !== "string" || !hostname || typeof proto !== "string") {
     return "";
   }
   proto = proto.split(":", 1)[0];
   hostname = hostname.replace(/:\d*$/, "");
-  port = parseInt(port) || DEFAULT_PORTS2[proto] || 0;
+  port = parseInt(port, 10) || DEFAULT_PORTS2[proto] || 0;
   if (!shouldProxy(hostname, port)) {
     return "";
   }
-  var proxy = getEnv(proto + "_proxy") || getEnv("all_proxy");
+  let proxy = getEnv(proto + "_proxy") || getEnv("all_proxy");
   if (proxy && proxy.indexOf("://") === -1) {
     proxy = proto + "://" + proxy;
   }
   return proxy;
-}
-function shouldProxy(hostname, port) {
-  var NO_PROXY = getEnv("no_proxy").toLowerCase();
-  if (!NO_PROXY) {
-    return true;
-  }
-  if (NO_PROXY === "*") {
-    return false;
-  }
-  return NO_PROXY.split(/[,\s]/).every(function(proxy) {
-    if (!proxy) {
-      return true;
-    }
-    var parsedProxy = proxy.match(/^(.+):(\d+)$/);
-    var parsedProxyHostname = parsedProxy ? parsedProxy[1] : proxy;
-    var parsedProxyPort = parsedProxy ? parseInt(parsedProxy[2]) : 0;
-    if (parsedProxyPort && parsedProxyPort !== port) {
-      return true;
-    }
-    if (!/^[.*]/.test(parsedProxyHostname)) {
-      return hostname !== parsedProxyHostname;
-    }
-    if (parsedProxyHostname.charAt(0) === "*") {
-      parsedProxyHostname = parsedProxyHostname.slice(1);
-    }
-    return !hostname.endsWith(parsedProxyHostname);
-  });
-}
-function getEnv(key) {
-  return process.env[key.toLowerCase()] || process.env[key.toUpperCase()] || "";
 }
 
 // node_modules/axios/lib/adapters/http.js
@@ -83156,7 +84196,7 @@ var import_follow_redirects = __toESM(require_follow_redirects(), 1);
 var import_zlib = __toESM(require("zlib"), 1);
 
 // node_modules/axios/lib/env/data.js
-var VERSION7 = "1.21.1";
+var VERSION7 = "1.22.0";
 
 // node_modules/axios/lib/helpers/parseProtocol.js
 function parseProtocol(url2) {
@@ -83876,7 +84916,7 @@ function shouldBypassProxy(location) {
   } catch (_err) {
     return false;
   }
-  const noProxy = (process.env.no_proxy || process.env.NO_PROXY || "").toLowerCase();
+  const noProxy = getEnv("no_proxy").toLowerCase();
   if (!noProxy) {
     return false;
   }
@@ -84259,6 +85299,24 @@ function getDirectAgent(configuredAgent, transport) {
   }
   return direct;
 }
+function isNonFileSocketPath(socketPath) {
+  return /^\\\\[.?]\\pipe\\/i.test(socketPath) || socketPath.charAt(0) === "\0";
+}
+function normalizeSocketPath(socketPath) {
+  return isNonFileSocketPath(socketPath) ? socketPath : (0, import_path.resolve)(socketPath);
+}
+var MAX_SOCKET_PATH_BYTES = 103;
+function getConnectSocketPath(socketPath) {
+  if (isNonFileSocketPath(socketPath)) {
+    return socketPath;
+  }
+  const resolved = (0, import_path.resolve)(socketPath);
+  if ((0, import_path.isAbsolute)(socketPath) || Buffer.byteLength(resolved) <= MAX_SOCKET_PATH_BYTES) {
+    return resolved;
+  }
+  const relative = (0, import_path.relative)(process.cwd(), resolved) || ".";
+  return Buffer.byteLength(relative) < Buffer.byteLength(resolved) ? relative : resolved;
+}
 function setDirectAgent(options, configHttpAgent, configHttpsAgent) {
   const secure = isHttps.test(options.protocol);
   const agent = getDirectAgent(secure ? configHttpsAgent : configHttpAgent, secure ? import_https.default : import_http.default);
@@ -84302,10 +85360,35 @@ var flushOnFinish = (stream4, [throttled, flush2]) => {
   return throttled;
 };
 var http2Sessions = new Http2Sessions_default();
+var REDIRECT_OPTION_KEYS = [
+  "host",
+  "hostname",
+  "port",
+  "pathname",
+  "search",
+  "hash",
+  "query",
+  "slashes",
+  "followRedirects",
+  "trackRedirects",
+  "sensitiveHeaders"
+];
+var RESPONSE_OPTION_KEYS = /* @__PURE__ */ new Set(["followRedirects", "trackRedirects"]);
+function setRedirectDefaults(options) {
+  REDIRECT_OPTION_KEYS.forEach((key) => {
+    if (utils_default.hasOwnProp(options, key)) {
+      return;
+    }
+    if (key in Object.prototype || RESPONSE_OPTION_KEYS.has(key)) {
+      options[key] = void 0;
+    }
+  });
+}
 function dispatchBeforeRedirect(options, responseDetails, requestDetails) {
+  options.auth = void 0;
+  options.query = void 0;
   if (!isSameOriginRedirect(options, requestDetails)) {
     stripMatchingHeaders(options.headers, /* @__PURE__ */ new Set(["authorization", "cookie"]));
-    delete options.auth;
   }
   if (options.beforeRedirects.proxy) {
     options.beforeRedirects.proxy(options);
@@ -84322,6 +85405,11 @@ function dispatchBeforeRedirect(options, responseDetails, requestDetails) {
   if (options.beforeRedirects.config) {
     options.beforeRedirects.config(options, responseDetails, requestDetails);
   }
+  if (options.host && !options.hostname) {
+    options.hostname = options.host;
+  }
+  options.host = void 0;
+  setRedirectDefaults(options);
 }
 function stripMatchingHeaders(headers, sensitiveSet) {
   if (!headers) {
@@ -84605,8 +85693,7 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
         connectPhaseTimer = null;
       }
     }
-    function createTimeoutError() {
-      const configTimeout = own2("timeout");
+    function createTimeoutError(configTimeout = own2("timeout")) {
       let timeoutErrorMessage = configTimeout ? "timeout of " + configTimeout + "ms exceeded" : "timeout exceeded";
       const configTimeoutErrorMessage = own2("timeoutErrorMessage");
       if (configTimeoutErrorMessage) {
@@ -84782,30 +85869,6 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
     } else {
       maxUploadRate = maxDownloadRate = maxRate;
     }
-    if (data && (onUploadProgress || maxUploadRate)) {
-      if (!utils_default.isStream(data)) {
-        data = import_stream4.default.Readable.from(data, { objectMode: false });
-      }
-      data = import_stream4.default.pipeline(
-        [
-          data,
-          new AxiosTransformStream_default({
-            maxRate: utils_default.toFiniteNumber(maxUploadRate)
-          })
-        ],
-        utils_default.noop
-      );
-      onUploadProgress && data.on(
-        "progress",
-        flushOnFinish(
-          data,
-          progressEventDecorator(
-            contentLength,
-            progressEventReducer(asyncDecorator(onUploadProgress, scheduleProgress), false, 3)
-          )
-        )
-      );
-    }
     let auth2 = void 0;
     const configAuth = own2("auth");
     if (configAuth) {
@@ -84863,12 +85926,14 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
           new AxiosError_default("socketPath must be a string", AxiosError_default.ERR_BAD_OPTION_VALUE, config)
         );
       }
+      let connectSocketPath = socketPath;
       const allowedSocketPaths = own2("allowedSocketPaths");
       if (allowedSocketPaths != null) {
         const allowed = Array.isArray(allowedSocketPaths) ? allowedSocketPaths : [allowedSocketPaths];
-        const resolvedSocket = (0, import_path.resolve)(socketPath);
+        connectSocketPath = getConnectSocketPath(socketPath);
+        const normalizedSocket = normalizeSocketPath(connectSocketPath);
         const isAllowed = allowed.some(
-          (entry) => typeof entry === "string" && (0, import_path.resolve)(entry) === resolvedSocket
+          (entry) => typeof entry === "string" && normalizeSocketPath(entry) === normalizedSocket
         );
         if (!isAllowed) {
           return reject(
@@ -84880,8 +85945,11 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
           );
         }
       }
-      options.socketPath = socketPath;
+      options.socketPath = connectSocketPath;
     } else {
+      if ("socketPath" in Object.prototype) {
+        options.socketPath = void 0;
+      }
       options.hostname = parsed.hostname.startsWith("[") ? parsed.hostname.slice(1, -1) : parsed.hostname;
       options.port = parsed.port;
       proxyApplied = setProxy(
@@ -84922,6 +85990,7 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
     } else {
       const configTransport = own2("transport");
       if (configTransport) {
+        setRedirectDefaults(options);
         transport = configTransport;
       } else if (maxRedirects === 0) {
         transport = isHttpsRequest ? import_https.default : import_http.default;
@@ -84980,6 +86049,7 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
             };
           }
         }
+        setRedirectDefaults(options);
         transport = isHttpsRequest ? httpsFollow : httpFollow;
       }
     }
@@ -84989,6 +86059,40 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
       options.maxBodyLength = Infinity;
     }
     options.insecureHTTPParser = Boolean(own2("insecureHTTPParser"));
+    const rawTimeout = own2("timeout");
+    let timeoutString;
+    let parsedTimeout;
+    if (rawTimeout) {
+      timeoutString = `${rawTimeout}`;
+      parsedTimeout = parseInt(timeoutString, 10);
+      if (parseFloat(timeoutString) < 0 || parsedTimeout < 0) {
+        return reject(createTimeoutError(timeoutString));
+      }
+    }
+    if (data && (onUploadProgress || maxUploadRate)) {
+      if (!utils_default.isStream(data)) {
+        data = import_stream4.default.Readable.from(data, { objectMode: false });
+      }
+      data = import_stream4.default.pipeline(
+        [
+          data,
+          new AxiosTransformStream_default({
+            maxRate: utils_default.toFiniteNumber(maxUploadRate)
+          })
+        ],
+        utils_default.noop
+      );
+      onUploadProgress && data.on(
+        "progress",
+        flushOnFinish(
+          data,
+          progressEventDecorator(
+            contentLength,
+            progressEventReducer(asyncDecorator(onUploadProgress, scheduleProgress), false, 3)
+          )
+        )
+      );
+    }
     req = transport.request(options, function handleResponse(res) {
       clearConnectPhaseTimer();
       if (req.destroyed) return;
@@ -85172,9 +86276,9 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
       }
       boundSockets.clear();
     });
-    if (own2("timeout")) {
-      const timeout = parseInt(own2("timeout"), 10);
-      if (Number.isNaN(timeout)) {
+    if (rawTimeout) {
+      const timeout = parsedTimeout;
+      if (!Number.isFinite(timeout)) {
         abort(
           new AxiosError_default(
             "error trying to parse `config.timeout` to int",
@@ -85187,7 +86291,7 @@ var http_default = isHttpAdapterSupported && function httpAdapter(config) {
       }
       const handleTimeout = function handleTimeout2() {
         if (isDone) return;
-        abort(createTimeoutError());
+        abort(createTimeoutError(timeoutString));
       };
       if (isNativeTransport && timeout > 0) {
         connectPhaseTimer = setTimeout(handleTimeout, timeout);
@@ -85978,6 +87082,8 @@ var trackStream = (stream4, chunkSize, onProgress, onFinish) => {
           }
           controller.enqueue(new Uint8Array(value));
         } catch (err) {
+          iterator3.return().catch(() => {
+          });
           _onFinish(err);
           throw err;
         }
@@ -86125,11 +87231,34 @@ var decodeURIComponentSafe2 = (value) => {
     return value;
   }
 };
-var test23 = (fn, ...args) => {
+var test24 = (fn, ...args) => {
   try {
     return !!fn(...args);
   } catch (e5) {
     return false;
+  }
+};
+var ignoreRejection = (result) => {
+  try {
+    if (result !== null && (typeof result === "object" || typeof result === "function")) {
+      const then = result.then;
+      if (isFunction3(then)) {
+        then.call(result, void 0, utils_default.noop);
+      }
+    }
+  } catch (e5) {
+  }
+};
+var cancelProbeBody = (body) => {
+  if (body == null) {
+    return;
+  }
+  try {
+    const cancel = body.cancel;
+    if (isFunction3(cancel)) {
+      ignoreRejection(cancel.call(body));
+    }
+  } catch (e5) {
   }
 };
 var maybeWithAuthCredentials = (url2) => {
@@ -86164,7 +87293,7 @@ var factory = (env2) => {
   }
   const isReadableStreamSupported = isFetchSupported && isFunction3(ReadableStream2);
   const encodeText = isFetchSupported && (typeof TextEncoder2 === "function" ? /* @__PURE__ */ ((encoder2) => (str) => encoder2.encode(str))(new TextEncoder2()) : async (str) => new Uint8Array(await new Request(str).arrayBuffer()));
-  const supportsRequestStream = isRequestSupported && isReadableStreamSupported && test23(() => {
+  const supportsRequestStream = isRequestSupported && isReadableStreamSupported && test24(() => {
     let duplexAccessed = false;
     const request2 = new Request(platform_default.origin, {
       body: new ReadableStream2(),
@@ -86176,15 +87305,22 @@ var factory = (env2) => {
     });
     const hasContentType = request2.headers.has("Content-Type");
     if (request2.body != null) {
-      request2.body.cancel();
+      ignoreRejection(request2.body.cancel());
     }
     return duplexAccessed && !hasContentType;
   });
-  const supportsResponseStream = isResponseSupported && isReadableStreamSupported && test23(() => utils_default.isReadableStream(new Response("").body));
+  const supportsResponseStream = isResponseSupported && isReadableStreamSupported && test24(() => {
+    const probeBody = new Response("").body;
+    try {
+      return utils_default.isReadableStream(probeBody);
+    } finally {
+      cancelProbeBody(probeBody);
+    }
+  });
   const requestDefaults = Object.assign(/* @__PURE__ */ Object.create(null), DEFAULT_REQUEST_OPTIONS);
-  if (isRequestSupported && !test23(() => new Request(platform_default.origin, requestDefaults))) {
+  if (isRequestSupported && !test24(() => new Request(platform_default.origin, requestDefaults))) {
     delete requestDefaults.cache;
-    if (!test23(() => new Request(platform_default.origin, requestDefaults))) {
+    if (!test24(() => new Request(platform_default.origin, requestDefaults))) {
       requestDefaults.cache = DEFAULT_REQUEST_OPTIONS.cache;
     }
   }
@@ -86562,6 +87698,13 @@ var factory = (env2) => {
   };
 };
 var seedCache = /* @__PURE__ */ new Map();
+var createdAdapters = /* @__PURE__ */ new WeakSet();
+var createAdapter = (env2) => {
+  const adapter2 = factory(env2);
+  adapter2 && createdAdapters.add(adapter2);
+  return adapter2;
+};
+var isFetchAdapter = (adapter2) => createdAdapters.has(adapter2);
 var getFetch = (config) => {
   const env2 = /* @__PURE__ */ Object.create(null);
   const configuredEnv = config && utils_default.hasOwnProp(config, "env") && config.env;
@@ -86576,7 +87719,7 @@ var getFetch = (config) => {
   while (i5--) {
     seed = seeds[i5];
     target = map4.get(seed);
-    target === void 0 && map4.set(seed, target = i5 ? /* @__PURE__ */ new Map() : factory(env2));
+    target === void 0 && map4.set(seed, target = i5 ? /* @__PURE__ */ new Map() : createAdapter(env2));
     map4 = target;
   }
   return target;
@@ -86635,6 +87778,9 @@ function getAdapter(adapters, config) {
   }
   return adapter2;
 }
+function isBuiltinAdapter(adapter2) {
+  return !!adapter2 && (adapter2 === knownAdapters.xhr || adapter2 === knownAdapters.http || isFetchAdapter(adapter2));
+}
 var adapters_default = {
   /**
    * Resolve an adapter from a list of adapter names or functions.
@@ -86642,11 +87788,40 @@ var adapters_default = {
    */
   getAdapter,
   /**
+   * Check whether a resolved adapter is a built-in one.
+   * @type {Function}
+   */
+  isBuiltinAdapter,
+  /**
    * Exposes all known adapters
    * @type {Object<string, Function|Object>}
    */
   adapters: knownAdapters
 };
+
+// node_modules/axios/lib/core/assertValidRequestUrl.js
+function assertValidRequestUrl(config, resolveAdapter) {
+  const url2 = utils_default.getSafeProp(config, "url");
+  if (url2 !== null && url2 !== void 0) {
+    return;
+  }
+  if (utils_default.getSafeProp(config, "baseURL")) {
+    return;
+  }
+  const adapter2 = resolveAdapter();
+  const httpAdapter2 = adapters_default.adapters.http;
+  if (httpAdapter2 && adapter2 === httpAdapter2 && utils_default.getSafeProp(config, "socketPath")) {
+    return;
+  }
+  if (!adapters_default.isBuiltinAdapter(adapter2)) {
+    return;
+  }
+  throw new AxiosError_default(
+    `Invalid URL: url cannot be ${url2 === null ? "null" : "undefined"} when baseURL is not set`,
+    AxiosError_default.ERR_INVALID_URL,
+    config
+  );
+}
 
 // node_modules/axios/lib/core/dispatchRequest.js
 function throwIfCancellationRequested(config) {
@@ -86672,6 +87847,7 @@ function dispatchRequest(_config) {
     config.headers.setContentType("application/x-www-form-urlencoded", false);
   }
   const adapter2 = adapters_default.getAdapter(config.adapter || defaults_default2.adapter, config);
+  assertValidRequestUrl(config, () => adapter2);
   const now = resolveClock();
   const start = now();
   return adapter2(config).then(
@@ -86991,6 +88167,10 @@ var Axios = class {
   }
   getUri(config) {
     config = mergeConfig(this.defaults, config);
+    assertValidRequestUrl(
+      config,
+      () => adapters_default.getAdapter(config.adapter || defaults_default2.adapter, config)
+    );
     const fullPath = buildFullPath(config.baseURL, config.url, config.allowAbsoluteUrls, config);
     return buildURL(fullPath, config.params, config.paramsSerializer);
   }

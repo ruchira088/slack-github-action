@@ -59,7 +59,7 @@ describe('github', () => {
     }
 
     beforeEach(() => {
-      mockSsmClient = {} as SSMClient
+      mockSsmClient = {} as unknown as SSMClient
 
       mockOctokit = {
         rest: {

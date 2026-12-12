@@ -389,7 +389,7 @@ describe('createSlackClient', () => {
       post: jest.fn()
     } as unknown as ReturnType<typeof axios.create>)
 
-    const mockSsmClient = {} as SSMClient
+    const mockSsmClient = {} as unknown as SSMClient
     const client = await createSlackClient(mockSsmClient)
 
     expect(mockedAws.getParameter).toHaveBeenCalledWith(mockSsmClient, '/github/slack/bot-token')
